@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crosshair Overlay Setup</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="window">
+  <div class="ambient" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <header class="bar" id="bar">
+    <span class="brand">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg>
+      <span id="brand">Crosshair Overlay Setup</span>
+      <span class="tag" id="sandbox" hidden>Sandbox</span>
+    </span>
+    <span class="winbtns">
+      <button id="min" aria-label="Minimize"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+      <button id="x" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+    </span>
+  </header>
+
+  <main>
+    <section class="screen split" data-screen="welcome">
+      <div class="lens" aria-hidden="true">
+        <svg viewBox="0 0 160 160">
+          <circle class="hair dim" cx="80" cy="80" r="62"/>
+          <circle class="hair dash" cx="80" cy="80" r="48"/>
+          <path class="mark" d="M80 38v26M80 96v26M38 80h26M96 80h26"/>
+          <circle class="dot" cx="80" cy="80" r="3.5"/>
+        </svg>
+      </div>
+      <div class="copy">
+        <h1 tabindex="-1">Crosshair Overlay</h1>
+        <p class="lead" id="lead">A clean crosshair on top of your game.</p>
+        <p class="meta" id="meta"></p>
+        <div class="actions">
+          <button class="primary" id="install">Install</button>
+          <button id="options">Options</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="options">
+      <h1 tabindex="-1">Options</h1>
+      <div class="panel">
+        <label class="field" for="dir">Install folder</label>
+        <input id="dir" type="text" spellcheck="false" autocomplete="off" aria-describedby="dirError">
+        <p class="error" id="dirError" role="alert"></p>
+        <label class="row"><span><b>Desktop shortcut</b><small>Add an icon to the desktop</small></span><input type="checkbox" role="switch" id="desktop"></label>
+        <label class="row"><span><b>Start with Windows</b><small>Opens quietly in the tray</small></span><input type="checkbox" role="switch" id="autostart"></label>
+      </div>
+      <div class="actions spread">
+        <button class="link" id="license">License agreement</button>
+        <span class="actions">
+          <button id="back">Back</button>
+          <button class="primary" id="install2">Install</button>
+        </span>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="license">
+      <h1 tabindex="-1">License agreement</h1>
+      <pre class="panel legal" id="legal" tabindex="0"></pre>
+      <div class="actions end"><button id="licenseBack">Back</button></div>
+    </section>
+
+    <section class="screen center" data-screen="progress">
+      <div class="gauge" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Progress" id="gauge">
+        <svg viewBox="0 0 160 160" aria-hidden="true">
+          <circle class="track" cx="80" cy="80" r="66"/>
+          <circle class="fill" id="ring" cx="80" cy="80" r="66" pathLength="100"/>
+          <g class="spin"><path class="mark" d="M80 36v22M80 102v22M36 80h22M102 80h22"/></g>
+          <circle class="dot" cx="80" cy="80" r="4"/>
+        </svg>
+      </div>
+      <h1 tabindex="-1" id="working">Installing</h1>
+      <p id="step" aria-live="polite"></p>
+    </section>
+
+    <section class="screen center" data-screen="done">
+      <div class="seal" aria-hidden="true">
+        <svg viewBox="0 0 96 96"><circle class="track" cx="48" cy="48" r="40"/><path class="check" pathLength="1" d="M30 49l12 12 24-25"/></svg>
+      </div>
+      <h1 tabindex="-1" id="doneTitle">Ready to go</h1>
+      <p id="doneText"></p>
+      <label class="inline" id="launchRow"><input type="checkbox" role="switch" id="launch" checked> Launch Crosshair Overlay</label>
+      <div class="actions"><button class="primary" id="finish">Finish</button></div>
+    </section>
+
+    <section class="screen center" data-screen="confirm">
+      <h1 tabindex="-1">Remove Crosshair Overlay?</h1>
+      <p>Your profiles and settings are kept, so a later install picks up where you left off.</p>
+      <p class="meta path" id="where"></p>
+      <div class="actions"><button id="keep">Keep it</button><button class="danger" id="remove">Remove</button></div>
+    </section>
+
+    <section class="screen center" data-screen="error">
+      <h1 tabindex="-1">That did not work</h1>
+      <p id="errorText" role="alert"></p>
+      <div class="actions"><button id="errorClose">Close</button><button class="primary" id="retry">Back</button></div>
+    </section>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

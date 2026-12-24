@@ -1,156 +1,94 @@
-# Crosshair Overlay
+<p align="center">
+  <img src="docs/media/banner.svg" alt="Crosshair Overlay: a fast, click-through crosshair for Windows, written in Rust" width="100%">
+</p>
 
-Crosshair Overlay is a Windows desktop app for showing a customizable crosshair on top of your games and giving you a clean control center for your presets, imports, creator tools, and runtime automation.
+<p align="center">
+  <a href="https://github.com/B1progame/ccrosshair/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/B1progame/ccrosshair?style=for-the-badge&color=67d4ae&labelColor=0c0f0e"></a>
+  <a href="https://github.com/B1progame/ccrosshair/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/B1progame/ccrosshair/total?style=for-the-badge&color=5b9dff&labelColor=0c0f0e"></a>
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-a95ae2?style=for-the-badge&labelColor=0c0f0e">
+</p>
 
-It is built with `PySide6`, uses Windows-native overlay behavior, and stores your personal crosshair library in `%APPDATA%\CrosshairOverlay`.
+<p align="center">
+  <a href="https://github.com/B1progame/ccrosshair/releases/latest"><b>Download</b></a> ·
+  <a href="#what-it-does">Features</a> ·
+  <a href="#hotkeys">Hotkeys</a> ·
+  <a href="#fair-play">Fair play</a> ·
+  <a href="rust/README.md">Build it yourself</a>
+</p>
 
-**Highlights**
-- Always-on-top crosshair overlay with live style updates
-- 310 crosshairs with search, preview, detail editing, favorites, and export
-- Creator page for designing your own grid-based crosshairs
-- Import and export support for `.xhair`, `.xpack`, and legacy `.chgrid` / `.chpack`
-- Game automation with Steam and Epic library detection plus manual `.exe` imports
-- Per-game crosshair profiles and optional fullscreen-only behavior
-- System tray support so the app can stay running in the background
-- Theme controls, accent color customization, and shared global size controls
-- Experimental Zoom with the `N` hotkey, local AI super-resolution, and optional overlay hiding
+> **Version 2 is in development.** This page describes the Rust rewrite in [`rust/`](rust/). The download above is still 1.x until 2.0 is released.
 
-**Latest Update (1.5.0)**
-- Made Zoom and local AI super-resolution controls visible without requiring the beta preference.
-- Fixed the Windows blank control window and creator drag strokes, and added safer settings-backup restore and capture diagnostics.
-- AI enhancement applies to the magnified preview. The game’s built-in crosshair can only be disabled through game-supported settings; this app does not alter a game or its framebuffer.
-- Full details: see `CHANGELOG.md`
+<p align="center">
+  <a href="docs/media/promo.mp4"><img src="docs/media/promo.webp" alt="Promo: Crosshair Overlay 2 (click for the video with sound)" width="100%"></a>
+  <br><sub>Click for the video with sound.</sub>
+</p>
 
-**Platform**
-- Windows 10 or Windows 11
+<p align="center">
+  <img src="docs/media/animated.svg" alt="Eight animated crosshairs: pulse, breathe, spin and rainbow" width="100%">
+</p>
 
-**Screens And Core Areas**
-- `Home`: quick enable/disable controls, current crosshair preview, and fast library access
-- `Crosshairs`: browse built-ins, favorites, imports, and saved variants
-- `Creator`: build your own crosshair visually and save it back into the library
-- `Games`: open a game-specific menu, assign a crosshair, and enable auto-apply rules
-- `Settings`: choose theme mode, accent color, storage location, and beta feature visibility
-- `Zoom`: optional live magnifier with configurable quality, cleanup preview, hotkeys, and placement controls
+<p align="center">
+  <img src="docs/media/library.png" alt="The library with 310 crosshairs and a live preview" width="100%">
+</p>
 
-**Quick Start**
-1. Run `setup.bat`
-2. Run `start.bat`
+## What it does
 
-That is the easiest source-based workflow for local use.
-
-**Manual Run**
-1. Create a virtual environment:
-
-```powershell
-python -m venv .venv
-```
-
-2. Install dependencies:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-3. Launch the app:
-
-```powershell
-.\.venv\Scripts\pythonw.exe main.py
-```
-
-**Build A Normal Windows Installer**
-This repository now includes a full Windows packaging path using `PyInstaller` plus `Inno Setup`.
-
-**What You Need**
-- Python 3.11 or newer available in `PATH`
-- Inno Setup 6 installed locally
-
-**One-Click Build**
-1. Install Inno Setup 6
-2. Run:
-
-```powershell
-build_installer.bat
-```
-
-The build script will:
-- reuse or create the local virtual environment
-- install runtime and build dependencies
-- generate a Windows `.ico` from the app SVG logo
-- build a portable app folder with `PyInstaller`
-- compile an installer with `Inno Setup`
-
-**Build Output**
-
-| Output | Location |
+| | |
 | --- | --- |
-| Portable app | `dist\CrosshairOverlay\CrosshairOverlay.exe` |
-| Installer | `installer\output\CrosshairOverlay-Setup-<version>.exe` |
+| **310 crosshairs** | Crosses, dots, rings, brackets, pixel art. Search, favorite, or press *Surprise me*. |
+| **Animated** | Pulse, breathe, spin or rainbow, on any crosshair. |
+| **Live tuning** | Color, length, gap, thickness, edge, rotation and opacity, previewed on dark, light and scene backgrounds. |
+| **Creator** | Paint your own on a 32 × 32 grid with four-way mirroring and undo. |
+| **Share codes** | Copy a crosshair as a line of text. A friend pastes it in. |
+| **Right-click aiming** | Hold or toggle. Hide the crosshair or swap to another. The click still reaches the game. |
+| **Fire pulse** | The arms spread for a moment on left click. |
+| **Game profiles** | Finds Steam and Epic games and switches crosshair when one comes to the front. |
+| **Zoom** | A magnifier window with Fast, Balanced and experimental local AI 3× upscaling. |
+| **Position** | Nudge the crosshair up to 128 px in any direction. |
+| **Stays out of the way** | A native click-through overlay, a tray icon, and no window needed while you play. |
 
-**Installer Behavior**
-- installs per-user into `%LOCALAPPDATA%\Programs\Crosshair Overlay`
-- creates Start Menu shortcuts
-- can optionally create a Desktop shortcut
-- adds normal uninstall support
-- can launch the app directly after setup finishes
+<p align="center">
+  <img src="docs/media/zoom.png" alt="Zoom with AI upscaling" width="49%">
+  <img src="docs/media/animated.png" alt="Animated crosshairs in the library" width="49%">
+</p>
 
-**First Launch Notes**
-- The app stores settings in `%APPDATA%\CrosshairOverlay\settings.json`
-- The default crosshair library is stored in `%APPDATA%\CrosshairOverlay\crosshairs`
-- Imported packs, custom variants, creator saves, and exports are organized into their own folders automatically
+<p align="center">
+  <img src="docs/media/create.png" alt="The creator" width="49%">
+  <img src="docs/media/settings.png" alt="Settings" width="49%">
+</p>
 
-**Game Detection**
-The app can discover games from:
-- Steam libraries
-- Epic Games manifests
-- manual `.exe` imports that you add yourself
+## Install
 
-You can open any detected game row in the `Games` page and choose:
-- whether the game profile is enabled
-- which crosshair should auto-apply for that game
-- whether you want to jump straight into the library to choose a better preset
+1. Get the setup file from the [latest release](https://github.com/B1progame/ccrosshair/releases/latest).
+2. Run it. It installs for your user only and needs no administrator rights.
+3. The installer is not code-signed yet, so Windows may show a SmartScreen warning.
 
-**Crosshair Formats**
-The project supports multiple crosshair file formats:
+Your settings and imported crosshairs live in `%APPDATA%\CrosshairOverlay` and survive updates and uninstall.
 
-| Format | Purpose |
+## Hotkeys
+
+| Keys | Does |
 | --- | --- |
-| `.xhair` | Single crosshair definition |
-| `.xpack` | Pack of multiple crosshairs |
-| `.chgrid` | Creator/grid format |
-| `.chpack` | Legacy import format |
+| `Ctrl` `Alt` `H` | Show or hide the crosshair |
+| `Ctrl` `Alt` `↑` / `↓` | Next or previous crosshair |
+| `Ctrl` `Alt` `F` | Next favorite |
+| `N` | Zoom, when switched on |
+| `Ctrl` `K` | Search inside the app |
 
-**Research Files**
-If you want to expand the built-in library, the current research references live in:
-- `docs/crosshair_research.md`
-- `docs/crosshair_reference_catalog.json`
+All but `Ctrl` `K` can be changed in the app.
 
-**Project Layout**
+## Fair play
 
-| Path | Purpose |
-| --- | --- |
-| `main.py` | App entry point |
-| `src/crosshair_overlay/app.py` | Main controller and runtime logic |
-| `src/crosshair_overlay/ui/` | Main window, pages, sidebar, and shared UI components |
-| `src/crosshair_overlay/crosshairs/` | Built-in presets, library management, and import/export logic |
-| `src/crosshair_overlay/assets/` | App branding assets |
-| `installer/` | Inno Setup files and Windows packaging helpers |
+The overlay is a window on top of your game. It does not inject into it, read its memory or send input. That is not a guarantee: **some games and tournaments forbid overlays or screen magnifiers**, so check the rules first. Use borderless or windowed mode; exclusive fullscreen can hide any overlay.
 
-**Developer Workflow**
-- `setup.bat` prepares the local virtual environment and runtime dependencies
-- `start.bat` launches the app with `pythonw`
-- `build_installer.bat` creates a distributable Windows installer
+## Privacy
 
-**Troubleshooting**
-- If the overlay does not appear above a game, try borderless fullscreen instead of exclusive fullscreen.
-- Some protected or anti-cheat-heavy titles may limit screen capture or overlay behavior.
-- If a game is missing from the library, use the manual import option on the `Games` page and point it at the main `.exe`.
-- If the Beta page is missing, enable `Show Beta Features in Sidebar` in `Settings`.
-- If the installer build fails, make sure Inno Setup 6 is installed and available in one of its default Windows locations.
+No account and no telemetry. The only network request is the update check against GitHub.
 
-**For Contributors**
-- Keep crosshair additions geometry-focused so similar presets stay grouped together.
-- Reuse existing renderer families when a preset is only a style variation.
-- Treat the Beta Zoom tools as experimental and expect iteration there.
+## Files
 
-**License**
-A repository-level custom license is included in [LICENSE](/C:/Users/bslid.BENJI-PC/OneDrive/Dokumente/.CODES/verkaufen/flo/crosshair/v1/LICENSE). The installer uses the same license text so the GitHub project and Windows installer stay aligned.
+`.xhair` (one crosshair), `.xpack` (several), `.chgrid` (creator drawing) and `.chpack` (old packs) can all be imported.
+
+## License
+
+See [LICENSE](LICENSE). The bundled upscaling model is Apache-2.0; its notice is in [`rust/crates/zoom/assets`](rust/crates/zoom/assets).

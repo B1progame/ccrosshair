@@ -9,6 +9,7 @@ build/
 dist/
 installer/build/
 installer/output/
-docs/
+docs/*
+!docs/media/
 .vscode/
 UI_CHANGELOG.md

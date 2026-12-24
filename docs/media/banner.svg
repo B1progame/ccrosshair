@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" role="img" aria-label="Crosshair Overlay">
+  <defs>
+    <radialGradient id="a" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#67d4ae" stop-opacity=".55"/><stop offset="1" stop-color="#67d4ae" stop-opacity="0"/></radialGradient>
+    <radialGradient id="b" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#5b9dff" stop-opacity=".4"/><stop offset="1" stop-color="#5b9dff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="c" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#a95ae2" stop-opacity=".38"/><stop offset="1" stop-color="#a95ae2" stop-opacity="0"/></radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".13"/><stop offset=".55" stop-color="#fff" stop-opacity=".04"/><stop offset="1" stop-color="#fff" stop-opacity=".08"/></linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".45"/><stop offset=".4" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#fff" stop-opacity=".14"/></linearGradient>
+    <clipPath id="frame"><rect width="1280" height="420" rx="28"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="420" fill="#0c0f0e"/>
+    <circle cx="220" cy="40" r="430" fill="url(#a)"/>
+    <circle cx="1110" cy="90" r="400" fill="url(#b)"/>
+    <circle cx="720" cy="470" r="380" fill="url(#c)"/>
+
+    <rect x="80" y="70" width="1120" height="280" rx="36" fill="url(#glass)" stroke="url(#edge)" stroke-width="1.5"/>
+
+    <rect x="126" y="115" width="190" height="190" rx="32" fill="#070908" stroke="url(#edge)"/>
+    <g transform="translate(221 210)">
+      <circle r="44" fill="none" stroke="#67d4ae" stroke-width="3" opacity="0">
+        <animate attributeName="r" values="30;72" dur="3.2s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values=".8;0" dur="3.2s" repeatCount="indefinite"/>
+      </circle>
+      <g stroke="#67d4ae" stroke-width="7" stroke-linecap="square">
+        <path d="M-52 0h30M22 0h30M0-52v30M0 22v30">
+          <animate attributeName="d" values="M-52 0h30M22 0h30M0-52v30M0 22v30;M-62 0h30M32 0h30M0-62v30M0 32v30;M-52 0h30M22 0h30M0-52v30M0 22v30;M-52 0h30M22 0h30M0-52v30M0 22v30" keyTimes="0;.08;.24;1" dur="3.2s" repeatCount="indefinite"/>
+        </path>
+      </g>
+      <rect x="-5" y="-5" width="10" height="10" fill="#67d4ae"/>
+    </g>
+
+    <g font-family="'Segoe UI Variable Display','Segoe UI',-apple-system,system-ui,sans-serif" fill="#edf2f0">
+      <text x="366" y="190" font-size="64" font-weight="600">Crosshair Overlay</text>
+      <text x="368" y="236" font-size="24" fill="#98a6a0">A fast, click-through crosshair for Windows. Written in Rust.</text>
+      <g font-size="17" fill="#edf2f0">
+        <g transform="translate(368 262)"><rect width="150" height="36" rx="18" fill="url(#glass)" stroke="url(#edge)"/><text x="75" y="24" text-anchor="middle">310 crosshairs</text></g>
+        <g transform="translate(530 262)"><rect width="148" height="36" rx="18" fill="url(#glass)" stroke="url(#edge)"/><text x="74" y="24" text-anchor="middle">Right-click ADS</text></g>
+        <g transform="translate(690 262)"><rect width="100" height="36" rx="18" fill="url(#glass)" stroke="url(#edge)"/><text x="50" y="24" text-anchor="middle">AI zoom</text></g>
+        <g transform="translate(802 262)"><rect width="150" height="36" rx="18" fill="url(#glass)" stroke="url(#edge)"/><text x="75" y="24" text-anchor="middle">Game profiles</text></g>
+      </g>
+    </g>
+  </g>
+</svg>

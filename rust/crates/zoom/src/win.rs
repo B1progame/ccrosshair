@@ -1,0 +1,587 @@
+//! The zoom thread: GDI screen capture and the layered overlay window.
+
+use std::ptr::{null, null_mut};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Mutex;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::HiDpi::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::ai::{SuperResolution, OUTPUT_SIDE};
+use crate::image::{resize, Filter};
+use crate::{Command, Config, Quality, Status};
+
+const FRAME: Duration = Duration::from_micros(16_667);
+const BORDER_INSET: usize = 10;
+const RADIUS: f32 = 18.0;
+
+/// Auto-reset event that wakes the thread when a command is queued.
+pub struct Event(HANDLE);
+
+// SAFETY: event handles may be used from any thread.
+unsafe impl Send for Event {}
+unsafe impl Sync for Event {}
+
+impl Event {
+    pub fn new() -> Self {
+        Self(unsafe { CreateEventW(null(), 0, 0, null()) })
+    }
+    pub fn set(&self) {
+        unsafe { SetEvent(self.0) };
+    }
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn last_error(what: &str) -> String {
+    format!("{what} failed (Windows error {})", unsafe {
+        GetLastError()
+    })
+}
+
+/// A top-down 32 bpp DIB selected into its own memory DC (BGRA byte order).
+struct Surface {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    bits: *mut u8,
+    side: usize,
+}
+
+impl Surface {
+    fn new(side: usize) -> Result<Self, String> {
+        unsafe {
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = side as i32;
+            info.bmiHeader.biHeight = -(side as i32);
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            let dc = CreateCompatibleDC(null_mut());
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if dc.is_null() || bitmap.is_null() {
+                DeleteDC(dc);
+                return Err(last_error("CreateDIBSection"));
+            }
+            let previous = SelectObject(dc, bitmap);
+            Ok(Self {
+                dc,
+                bitmap,
+                previous,
+                bits: bits.cast(),
+                side,
+            })
+        }
+    }
+
+    fn pixels(&mut self) -> &mut [u8] {
+        // SAFETY: the DIB owns side*side*4 bytes for as long as `self` lives.
+        unsafe { std::slice::from_raw_parts_mut(self.bits, self.side * self.side * 4) }
+    }
+
+    fn sized(slot: &mut Option<Surface>, side: usize) -> Result<&mut Surface, String> {
+        if slot.as_ref().is_none_or(|s| s.side != side) {
+            *slot = Some(Surface::new(side)?);
+        }
+        slot.as_mut().ok_or_else(|| "no surface".into())
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+/// Copies a screen square into `rgb`.
+fn capture(
+    slot: &mut Option<Surface>,
+    x: i32,
+    y: i32,
+    side: usize,
+    rgb: &mut Vec<u8>,
+) -> Result<(), String> {
+    let surface = Surface::sized(slot, side)?;
+    unsafe {
+        let screen = GetDC(null_mut());
+        if screen.is_null() {
+            return Err(last_error("GetDC"));
+        }
+        let copied = BitBlt(
+            surface.dc,
+            0,
+            0,
+            side as i32,
+            side as i32,
+            screen,
+            x,
+            y,
+            SRCCOPY,
+        );
+        ReleaseDC(null_mut(), screen);
+        if copied == 0 {
+            return Err(last_error("screen capture"));
+        }
+        GdiFlush();
+    }
+    rgb.clear();
+    rgb.reserve(side * side * 3);
+    for p in surface.pixels().chunks_exact(4) {
+        rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+    }
+    Ok(())
+}
+
+/// Monitor rectangle of the foreground window (primary if there is none).
+fn foreground_monitor() -> Result<RECT, String> {
+    unsafe {
+        let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return Err(last_error("GetMonitorInfoW"));
+        }
+        Ok(info.rcMonitor)
+    }
+}
+
+/// Signed distance to a rounded square of side `side` (negative inside).
+fn distance(x: f32, y: f32, side: f32, radius: f32) -> f32 {
+    let half = side / 2.0;
+    let qx = (x - half).abs() - (half - radius);
+    let qy = (y - half).abs() - (half - radius);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+/// Premultiplied BGRA panel: dark glass with a teal rim and rounded corners.
+fn paint_frame(pixels: &mut [u8], side: usize) {
+    for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
+        let d = distance(
+            (i % side) as f32 + 0.5,
+            (i / side) as f32 + 0.5,
+            side as f32,
+            RADIUS,
+        );
+        let coverage = (0.5 - d).clamp(0.0, 1.0);
+        let (r, g, b, a) = if d > -2.0 {
+            (111.0, 212.0, 201.0, 180.0)
+        } else {
+            (15.0, 23.0, 35.0, 235.0)
+        };
+        let alpha = a / 255.0 * coverage;
+        p.copy_from_slice(&[
+            (b * alpha) as u8,
+            (g * alpha) as u8,
+            (r * alpha) as u8,
+            (255.0 * alpha) as u8,
+        ]);
+    }
+}
+
+/// Writes the opaque RGB image into the panel, rounding its corners over the frame.
+fn paint_image(pixels: &mut [u8], side: usize, rgb: &[u8], view: usize) {
+    let radius = RADIUS - BORDER_INSET as f32;
+    for y in 0..view {
+        let row = &mut pixels[((y + BORDER_INSET) * side + BORDER_INSET) * 4..][..view * 4];
+        let corner_row = (y as f32) < radius || (y as f32) >= view as f32 - radius;
+        for (x, (out, p)) in row
+            .chunks_exact_mut(4)
+            .zip(rgb[y * view * 3..].chunks_exact(3))
+            .enumerate()
+        {
+            if corner_row && distance(x as f32 + 0.5, y as f32 + 0.5, view as f32, radius) > 0.0 {
+                continue;
+            }
+            out.copy_from_slice(&[p[2], p[1], p[0], 255]);
+        }
+    }
+}
+
+struct Window(HWND);
+
+impl Window {
+    /// Click-through, never activated, topmost, and invisible to screen capture.
+    fn new() -> Result<Self, String> {
+        unsafe extern "system" fn procedure(
+            window: HWND,
+            message: u32,
+            w: WPARAM,
+            l: LPARAM,
+        ) -> LRESULT {
+            if message == WM_NCHITTEST {
+                return HTTRANSPARENT as LRESULT;
+            }
+            DefWindowProcW(window, message, w, l)
+        }
+        let class: Vec<u16> = "ZoomOverlayWindow\0".encode_utf16().collect();
+        unsafe {
+            let instance = GetModuleHandleW(null());
+            let mut definition: WNDCLASSW = std::mem::zeroed();
+            definition.lpfnWndProc = Some(procedure);
+            definition.hInstance = instance;
+            definition.lpszClassName = class.as_ptr();
+            // Fails harmlessly when a previous Zoom already registered it.
+            RegisterClassW(&definition);
+            let handle = CreateWindowExW(
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            );
+            if handle.is_null() {
+                return Err(last_error("CreateWindowExW"));
+            }
+            let window = Self(handle);
+            // Without exclusion the zoom would capture itself, so refuse to show it.
+            if SetWindowDisplayAffinity(handle, WDA_EXCLUDEFROMCAPTURE) == 0 {
+                return Err(last_error(
+                    "excluding the zoom window from capture (needs Windows 10 2004+)",
+                ));
+            }
+            Ok(window)
+        }
+    }
+
+    fn present(&self, surface: &Surface, x: i32, y: i32) -> Result<(), String> {
+        let position = POINT { x, y };
+        let size = SIZE {
+            cx: surface.side as i32,
+            cy: surface.side as i32,
+        };
+        let source = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            if UpdateLayeredWindow(
+                self.0,
+                null_mut(),
+                &position,
+                &size,
+                surface.dc,
+                &source,
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) == 0
+            {
+                return Err(last_error("UpdateLayeredWindow"));
+            }
+            SetWindowPos(
+                self.0,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        Ok(())
+    }
+
+    fn hide(&self) {
+        unsafe { ShowWindow(self.0, SW_HIDE) };
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe { DestroyWindow(self.0) };
+    }
+}
+
+#[derive(Default)]
+struct Renderer {
+    window: Option<Window>,
+    source: Option<Surface>,
+    panel: Option<Surface>,
+    model: Option<SuperResolution>,
+    /// Loading can take seconds, so it runs aside while Balanced frames are shown.
+    loading: Option<JoinHandle<Result<SuperResolution, String>>>,
+    model_error: Option<String>,
+    captured: Vec<u8>,
+    enhanced: Vec<u8>,
+    scaled: Vec<u8>,
+}
+
+impl Renderer {
+    /// Starts loading once and picks up the result when it is ready.
+    fn load_model(&mut self) {
+        if self.model.is_some() || self.model_error.is_some() {
+            return;
+        }
+        match self.loading.take() {
+            None => self.loading = Some(std::thread::spawn(SuperResolution::load)),
+            Some(thread) if !thread.is_finished() => self.loading = Some(thread),
+            Some(thread) => match thread
+                .join()
+                .unwrap_or_else(|_| Err("model loading panicked".into()))
+            {
+                Ok(model) => self.model = Some(model),
+                Err(error) => {
+                    self.model_error = Some(format!("AI unavailable, using Balanced: {error}"))
+                }
+            },
+        }
+    }
+
+    /// Captures and shows one frame; returns the backend that produced it.
+    fn frame(&mut self, config: &Config) -> Result<&'static str, String> {
+        if config.quality == Quality::Ai {
+            self.load_model();
+        }
+
+        let monitor = foreground_monitor()?;
+        let (width, height) = (monitor.right - monitor.left, monitor.bottom - monitor.top);
+        let edge = width.min(height).max(1);
+        let side = if config.size_px == 0 {
+            ((edge as f32 * 0.34).round() as i32).clamp(260, 720)
+        } else {
+            config.size_px as i32
+        }
+        .min(edge)
+        .max(100);
+        let view = side as usize - 2 * BORDER_INSET;
+        // As in the Python version: the window side divided by the zoom factor.
+        let capture_side =
+            ((side as f32 * 100.0 / config.zoom_percent as f32).round() as i32).clamp(1, edge);
+
+        capture(
+            &mut self.source,
+            monitor.left + (width - capture_side) / 2,
+            monitor.top + (height - capture_side) / 2,
+            capture_side as usize,
+            &mut self.captured,
+        )?;
+
+        let source = capture_side as usize;
+        let mut backend = "CPU";
+        let mut enhanced = false;
+        if config.quality == Quality::Ai {
+            if let Some(model) = self.model.as_mut() {
+                match model.enhance(&self.captured, source, &mut self.enhanced) {
+                    Ok(()) => {
+                        backend = model.backend;
+                        enhanced = true;
+                    }
+                    Err(error) => {
+                        self.model = None;
+                        self.model_error = Some(format!("AI failed, using Balanced: {error}"));
+                    }
+                }
+            }
+        }
+        let (input, input_side, filter) = if enhanced {
+            (&self.enhanced, OUTPUT_SIDE, Filter::Bicubic)
+        } else if config.quality == Quality::Fast {
+            (&self.captured, source, Filter::Nearest)
+        } else {
+            (&self.captured, source, Filter::Bicubic)
+        };
+        resize::<3>(
+            input,
+            (input_side, input_side),
+            (view, view),
+            filter,
+            &mut self.scaled,
+        );
+
+        let new_size = self.panel.as_ref().is_none_or(|p| p.side != side as usize);
+        let panel = Surface::sized(&mut self.panel, side as usize)?;
+        if new_size {
+            paint_frame(panel.pixels(), side as usize);
+        }
+        paint_image(panel.pixels(), side as usize, &self.scaled, view);
+
+        if self.window.is_none() {
+            self.window = Some(Window::new()?);
+        }
+        if let Some(window) = &self.window {
+            window.present(
+                panel,
+                monitor.left + (width - side) * config.position_x_percent as i32 / 100,
+                monitor.top + (height - side) * config.position_y_percent as i32 / 100,
+            )?;
+        }
+        Ok(backend)
+    }
+
+    fn hide(&mut self) {
+        if let Some(window) = &self.window {
+            window.hide();
+        }
+        // Never show a stale frame or keep screen pixels around while off.
+        self.captured = Vec::new();
+        self.enhanced = Vec::new();
+        self.scaled = Vec::new();
+        self.source = None;
+        self.panel = None;
+    }
+}
+
+fn pump_messages() {
+    unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+/// Blocks until a command, a window message or the frame timer (if armed).
+fn wait(wake: &Event, timer: HANDLE, delay: Option<Duration>) {
+    unsafe {
+        let mut handles = [wake.0, timer];
+        let mut count = 1;
+        let mut timeout = INFINITE;
+        if let Some(delay) = delay {
+            let due = -((delay.as_nanos() / 100).max(1) as i64);
+            if !timer.is_null() && SetWaitableTimer(timer, &due, 0, None, null(), 0) != 0 {
+                count = 2;
+            } else {
+                timeout = delay.as_millis() as u32;
+            }
+        }
+        MsgWaitForMultipleObjects(count, handles.as_mut_ptr(), 0, timeout, QS_ALLINPUT);
+    }
+}
+
+pub fn run(commands: Receiver<Command>, wake: &Event, status: &Mutex<Status>) {
+    // Monitor rectangles and window positions must be in physical pixels.
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let timer = unsafe {
+        CreateWaitableTimerExW(
+            null(),
+            null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS,
+        )
+    };
+    let update = |backend, last_frame_ms, error| {
+        *status.lock().unwrap_or_else(|e| e.into_inner()) = Status {
+            backend,
+            last_frame_ms,
+            error,
+        };
+    };
+
+    let mut renderer = Renderer::default();
+    let mut config = Config::default();
+    let mut active = false;
+    let mut next = Instant::now();
+    'main: loop {
+        loop {
+            match commands.try_recv() {
+                Ok(Command::Active(on)) => {
+                    if on != active {
+                        active = on;
+                        next = Instant::now();
+                        if !on {
+                            renderer.hide();
+                            let last = status
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .last_frame_ms;
+                            update("off", last, renderer.model_error.clone());
+                        }
+                    }
+                }
+                Ok(Command::Config(new)) => {
+                    config = new;
+                    next = Instant::now();
+                }
+                Ok(Command::Quit) | Err(TryRecvError::Disconnected) => break 'main,
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        pump_messages();
+
+        if active && Instant::now() >= next {
+            let started = Instant::now();
+            let result = renderer.frame(&config);
+            let elapsed = started.elapsed();
+            let ai_error = renderer
+                .model_error
+                .clone()
+                .filter(|_| config.quality == Quality::Ai);
+            match result {
+                Ok(backend) => {
+                    update(backend, elapsed.as_secs_f32() * 1000.0, ai_error);
+                    next = started + FRAME;
+                }
+                Err(error) => {
+                    // E.g. the secure desktop: hide and retry slowly.
+                    renderer.hide();
+                    update("off", 0.0, Some(error));
+                    next = started + Duration::from_millis(500);
+                }
+            }
+        }
+        let delay = active.then(|| next.saturating_duration_since(Instant::now()));
+        wait(wake, timer, delay);
+    }
+    if let Some(thread) = renderer.loading.take() {
+        let _ = thread.join();
+    }
+    drop(renderer);
+    if !timer.is_null() {
+        unsafe { CloseHandle(timer) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shows a window briefly, so it is opt-in: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn zoom_window_is_not_in_screen_captures() {
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let window = Window::new().expect("window");
+        let mut panel = Surface::new(200).expect("surface");
+        for p in panel.pixels().chunks_exact_mut(4) {
+            p.copy_from_slice(&[255, 0, 255, 255]); // magenta
+        }
+        let monitor = foreground_monitor().expect("monitor");
+        let (x, y) = (monitor.left + 100, monitor.top + 100);
+        window.present(&panel, x, y).expect("present");
+        pump_messages();
+        std::thread::sleep(Duration::from_millis(300));
+        let (mut slot, mut rgb) = (None, Vec::new());
+        capture(&mut slot, x, y, 200, &mut rgb).expect("capture");
+        let magenta = rgb.chunks_exact(3).filter(|p| *p == [255, 0, 255]).count();
+        assert!(magenta < 200 * 200 / 2, "captured {magenta} overlay pixels");
+    }
+}

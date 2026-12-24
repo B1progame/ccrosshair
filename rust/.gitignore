@@ -1,0 +1,8 @@
+target/
+ui/target/
+ui/dist/
+app/gen/
+dist/
+installer/target/
+crates/*/target/
+installer/gen/
