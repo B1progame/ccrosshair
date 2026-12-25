@@ -21,11 +21,8 @@
         <animate attributeName="r" values="30;72" dur="3.2s" repeatCount="indefinite"/>
         <animate attributeName="opacity" values=".8;0" dur="3.2s" repeatCount="indefinite"/>
       </circle>
-      <g stroke="#67d4ae" stroke-width="7" stroke-linecap="square">
-        <path d="M-52 0h30M22 0h30M0-52v30M0 22v30">
-          <animate attributeName="d" values="M-52 0h30M22 0h30M0-52v30M0 22v30;M-62 0h30M32 0h30M0-62v30M0 32v30;M-52 0h30M22 0h30M0-52v30M0 22v30;M-52 0h30M22 0h30M0-52v30M0 22v30" keyTimes="0;.08;.24;1" dur="3.2s" repeatCount="indefinite"/>
-        </path>
-      </g>
+      <circle r="39" fill="none" stroke="#67d4ae" stroke-width="7"/>
+      <path stroke="#67d4ae" stroke-width="7" stroke-linecap="square" d="M-52 0h40M12 0h40M0-52v40M0 12v40"/>
       <rect x="-5" y="-5" width="10" height="10" fill="#67d4ae"/>
     </g>
 

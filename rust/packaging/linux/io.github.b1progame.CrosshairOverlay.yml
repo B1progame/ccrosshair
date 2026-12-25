@@ -34,7 +34,7 @@ modules:
       - install -Dm755 target/release/CrosshairOverlay /app/bin/CrosshairOverlay
       - install -Dm644 packaging/linux/$FLATPAK_ID.desktop /app/share/applications/$FLATPAK_ID.desktop
       - install -Dm644 packaging/linux/$FLATPAK_ID.metainfo.xml /app/share/metainfo/$FLATPAK_ID.metainfo.xml
-      - install -Dm644 app/icons/icon.png /app/share/icons/hicolor/128x128/apps/$FLATPAK_ID.png
+      - install -Dm644 app/icons/icon.png /app/share/icons/hicolor/512x512/apps/$FLATPAK_ID.png
       - install -Dm644 LICENSE /app/share/licenses/$FLATPAK_ID/LICENSE
     sources:
       - type: dir
