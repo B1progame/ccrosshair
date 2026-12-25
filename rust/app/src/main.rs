@@ -4,8 +4,11 @@ mod games;
 mod overlay;
 mod platform;
 
-use cc_core::api::{Platform, Prefs, Profile, Snapshot, UpdateInfo, ZoomStatus};
-use cc_core::{settings::*, storage, Definition, Settings, Style};
+use cc_core::api::{BackupPreview, Platform, Prefs, Profile, Screen, Snapshot, UpdateInfo, ZoomStatus};
+use cc_core::creator::Drawing;
+use cc_core::loadout::{Aim, Loadout};
+use cc_core::organize;
+use cc_core::{settings::*, storage, Definition, Settings, Shape, Style};
 use overlay::{Event, Overlay, Scene};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
@@ -22,6 +25,8 @@ struct Model {
     /// Executable of the foreground window, lower case.
     foreground: String,
     zooming: bool,
+    /// Magnification set with the zoom keys for one game loadout, not stored: (game, loadout, percent).
+    zoom_override: Option<(String, String, u32)>,
     platform: Platform,
 }
 
@@ -72,22 +77,115 @@ impl Model {
             .unwrap_or_else(|| self.settings.selected_style_id.clone())
     }
 
+    /// The loadout of the game in front, if it has one.
+    fn loadout(&self) -> Option<Loadout> {
+        self.active_profile().and_then(|p| p.loadout())
+    }
+
+    /// Magnification in use: the game's own, else the general one.
+    fn zoom_percent(&self) -> u32 {
+        let active = self.active_profile().and_then(|p| Some((p.loadout()?, p.game_id)));
+        if let Some((loadout, game)) = &active {
+            if let Some(own) = loadout.zoom_percent {
+                return match &self.zoom_override {
+                    Some((g, l, percent)) if g == game && *l == loadout.loadout_id => *percent,
+                    _ => own,
+                };
+            }
+        }
+        self.settings.zoom().zoom_percent
+    }
+
+    /// A zoom key was pressed. A loadout with its own magnification only changes until the app restarts.
+    fn step_zoom(&mut self, direction: i8) {
+        let next = Settings::stepped_zoom(self.zoom_percent(), direction);
+        let own = self.active_profile().and_then(|p| Some((p.loadout()?, p.game_id)));
+        match own {
+            Some((loadout, game)) if loadout.zoom_percent.is_some() => {
+                self.zoom_override = Some((game, loadout.loadout_id, next));
+            }
+            _ => {
+                let mut zoom = self.settings.zoom();
+                zoom.zoom_percent = next;
+                self.settings.set_zoom(&zoom);
+            }
+        }
+    }
+
+    /// What the magnifier needs to know.
+    fn zoom_config(&self) -> serde_json::Value {
+        let zoom = self.settings.zoom();
+        // The crosshair cover is for games, so it needs a game profile in front (as in 1.x).
+        let cleanup = zoom.cleanup_enabled && self.active_profile().is_some();
+        serde_json::json!({
+            "zoom_percent": self.zoom_percent(),
+            "quality": zoom.runtime_mode,
+            "position_x_percent": zoom.position_x_percent,
+            "position_y_percent": zoom.position_y_percent,
+            "cleanup_radius": if cleanup { zoom.cleanup_radius.clamp(1, 24) } else { 0 },
+            "cleanup_strength": zoom.cleanup_strength.min(100),
+            "cleanup_preview": zoom.cleanup_preview,
+            "animation_ms": if zoom.animation_enabled && !self.settings.accessibility.reduced_motion {
+                zoom.animation_duration_ms.min(5000)
+            } else {
+                0
+            },
+        })
+    }
+
     fn scene(&self) -> Scene {
         let reactive = &self.settings.reactive;
         let zoom = self.settings.zoom();
         let swap = reactive.ads_action == AdsAction::Swap && self.definition(&reactive.ads_style_id).is_some();
+        let loadout = self.loadout();
+        let mut style = self.style(&self.active_style_id());
+        let mut ads_on = reactive.ads_on();
+        let mut ads_style = swap.then(|| self.style(&reactive.ads_style_id));
+        let mut fire = (reactive.pulse_on(), reactive.fire_amplitude_percent, reactive.fire_duration_ms);
+        if let Some(l) = &loadout {
+            // Aiming starts from the crosshair's own colours, not from the hip-fire ones.
+            let plain = style.clone();
+            l.paint(&mut style);
+            match l.aim() {
+                Aim::Swap(id) if self.definition(id).is_some() => {
+                    ads_on = true;
+                    ads_style = Some(self.style(id));
+                }
+                Aim::Hide => {
+                    ads_on = true;
+                    ads_style = None;
+                }
+                _ if l.recolors_on_aim() && !ads_on => {
+                    ads_on = true;
+                    ads_style = Some(plain);
+                }
+                _ => {}
+            }
+            if let Some(aiming) = ads_style.as_mut() {
+                l.paint_aiming(aiming);
+            }
+            fire = (
+                reactive.enabled && l.fire_pulse.unwrap_or(reactive.fire_pulse),
+                l.fire_amplitude_percent.unwrap_or(fire.1),
+                l.fire_duration_ms.map_or(fire.2, |ms| ms as i32),
+            );
+        }
         Scene {
             visible: self.settings.overlay_enabled && !(self.zooming && zoom.hide_crosshair_when_zoomed),
-            zoom_key: (self.platform.zoom && zoom.zoom_enabled).then(|| (zoom.hotkey_sequence.clone(), zoom.activation_mode == "toggle")),
-            style: self.style(&self.active_style_id()),
-            ads_on: reactive.ads_on(),
+            // No crosshair, no zoom: hiding the overlay switches both off.
+            zoom_key: (self.platform.zoom && zoom.zoom_enabled && self.settings.overlay_enabled).then(|| (zoom.hotkey_sequence.clone(), zoom.activation_mode == "toggle")),
+            zoom_adjust: [zoom.zoom_in_hotkey_sequence, zoom.zoom_out_hotkey_sequence, zoom.zoom_reset_hotkey_sequence],
+            style,
+            ads_on,
             ads_mode: reactive.ads_mode,
-            ads_style: swap.then(|| self.style(&reactive.ads_style_id)),
+            ads_style,
             offset: (self.settings.offset_x, self.settings.offset_y),
+            monitor_offsets: self.settings.monitor_offsets(),
+            fullscreen_only: self.platform.fullscreen_only && self.settings.fullscreen_only(),
+            gray_on_bright: self.platform.gray_on_bright && self.settings.gray_on_bright(),
+            game_in_front: self.active_profile().is_some(),
             hotkeys: self.settings.hotkeys(),
-            pulse: reactive.pulse_on().then(|| {
-                (reactive.fire_amplitude_percent.clamp(0, 100), reactive.fire_duration_ms.clamp(40, 1000) as u32)
-            }),
+            pulse: fire.0.then(|| (fire.1.clamp(0, 100), fire.2.clamp(40, 1000) as u32)),
         }
     }
 
@@ -96,7 +194,13 @@ impl Model {
             settings: self.settings.clone(),
             profiles: self.profiles(),
             active_style_id: self.active_style_id(),
-            active_game: self.active_profile().map(|p| p.title).unwrap_or_default(),
+            active_game: self
+                .active_profile()
+                .map(|p| match p.loadout() {
+                    Some(l) if p.loadouts.len() > 1 => format!("{} · {}", p.title, l.name),
+                    _ => p.title,
+                })
+                .unwrap_or_default(),
             warnings: self.warnings.clone(),
             platform: self.platform.clone(),
         }
@@ -125,6 +229,7 @@ fn commit(handle: &AppHandle, change: impl FnOnce(&mut Model)) -> Result<Snapsho
         app.overlay.set(model.scene());
         (model.snapshot(), saved)
     };
+    apply_zoom(handle);
     let _ = handle.emit("state", &snapshot);
     saved.map(|()| snapshot)
 }
@@ -133,19 +238,16 @@ fn commit(handle: &AppHandle, change: impl FnOnce(&mut Model)) -> Result<Snapsho
 #[cfg(windows)]
 fn apply_zoom(handle: &AppHandle) {
     let app = handle.state::<App>();
-    let settings = lock(&app).settings.zoom();
+    let (enabled, config) = {
+        let model = lock(&app);
+        (model.settings.zoom().zoom_enabled, model.zoom_config())
+    };
     let mut slot = app.zoom.lock().unwrap_or_else(|e| e.into_inner());
-    if !settings.zoom_enabled {
+    if !enabled {
         // Dropping it joins the thread and frees the model.
         *slot = None;
         return;
     }
-    let config = serde_json::json!({
-        "zoom_percent": settings.zoom_percent,
-        "quality": settings.runtime_mode,
-        "position_x_percent": settings.position_x_percent,
-        "position_y_percent": settings.position_y_percent,
-    });
     if let Ok(config) = serde_json::from_value(config) {
         slot.get_or_insert_with(zoom::Zoom::start).set_config(config);
     }
@@ -175,6 +277,18 @@ fn reload_library(handle: &AppHandle) -> Result<Snapshot, String> {
     Ok(snapshot)
 }
 
+impl Model {
+    fn cycle_loadout(&mut self, step: isize) -> bool {
+        let Some(active) = self.active_profile() else { return false };
+        let mut all = self.profiles();
+        let switched = all.iter_mut().find(|p| p.game_id == active.game_id).is_some_and(|p| p.cycle_loadout(step));
+        if switched {
+            self.set_profiles(all);
+        }
+        switched
+    }
+}
+
 fn cycle(model: &mut Model, step: isize, favorites: bool) {
     let ids: Vec<&str> = model
         .library
@@ -202,13 +316,18 @@ fn on_overlay_event(handle: &AppHandle, event: Event, exe: &str) {
     if event == Event::Foreground {
         // Switching windows changes what is shown, not what is saved.
         let app = handle.state::<App>();
-        let snapshot = {
+        let (snapshot, rezoom) = {
             let mut model = lock(&app);
-            let before = model.active_style_id();
+            let before = (model.active_style_id(), model.active_profile().map(|p| p.game_id));
+            let zoom = model.zoom_config();
             model.foreground = exe.to_string();
             app.overlay.set(model.scene());
-            (before != model.active_style_id()).then(|| model.snapshot())
+            let changed = before != (model.active_style_id(), model.active_profile().map(|p| p.game_id));
+            (changed.then(|| model.snapshot()), zoom != model.zoom_config())
         };
+        if rezoom {
+            apply_zoom(handle);
+        }
         if let Some(snapshot) = snapshot {
             let _ = handle.emit("state", &snapshot);
         }
@@ -227,9 +346,11 @@ fn on_overlay_event(handle: &AppHandle, event: Event, exe: &str) {
             m.warnings.insert(0, exe.to_string());
         }
         Event::ToggleOverlay => m.settings.overlay_enabled = !m.settings.overlay_enabled,
-        Event::NextStyle => cycle(m, 1, false),
-        Event::PreviousStyle => cycle(m, -1, false),
+        // In a game with several loadouts these keys switch between them.
+        Event::NextStyle => if !m.cycle_loadout(1) { cycle(m, 1, false) },
+        Event::PreviousStyle => if !m.cycle_loadout(-1) { cycle(m, -1, false) },
         Event::NextFavorite => cycle(m, 1, true),
+        Event::ZoomStep(direction) => m.step_zoom(direction),
         Event::Foreground | Event::ZoomOn | Event::ZoomOff => {}
     });
 }
@@ -307,6 +428,12 @@ fn set_prefs(handle: AppHandle, prefs: Prefs) -> Result<Snapshot, String> {
         if let Some(v) = prefs.offset_y {
             s.offset_y = v.clamp(-128, 128);
         }
+        if let Some(v) = prefs.gray_on_bright {
+            s.other.insert("gray_on_bright".into(), v.into());
+        }
+        if let Some(v) = prefs.fullscreen_only {
+            s.other.insert("auto_enable_on_fullscreen".into(), v.into());
+        }
         if let Some(v) = prefs.pulse {
             s.reactive.enabled = v;
             s.reactive.fire_pulse = v;
@@ -321,6 +448,75 @@ fn set_prefs(handle: AppHandle, prefs: Prefs) -> Result<Snapshot, String> {
             s.set_hotkeys(&v);
         }
     })
+}
+
+/// Applies a change to collections or tags, passing its refusal on to the window.
+fn organizing(handle: &AppHandle, change: impl FnOnce(&mut Settings) -> Result<(), String>) -> Result<Snapshot, String> {
+    let mut outcome = Ok(());
+    let snapshot = commit(handle, |m| outcome = change(&mut m.settings))?;
+    outcome.map(|()| snapshot)
+}
+
+#[tauri::command]
+fn create_collection(handle: AppHandle, name: String, styles: Vec<String>) -> Result<Snapshot, String> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    organizing(&handle, |s| organize::create_collection(s, &name, &styles, stamp).map(drop))
+}
+
+#[tauri::command]
+fn delete_collection(handle: AppHandle, id: String) -> Result<Snapshot, String> {
+    commit(&handle, |m| organize::delete_collection(&mut m.settings, &id))
+}
+
+#[tauri::command]
+fn collection_members(handle: AppHandle, id: String, styles: Vec<String>, add: bool) -> Result<Snapshot, String> {
+    organizing(&handle, |s| organize::set_members(s, &id, &styles, add))
+}
+
+#[tauri::command]
+fn set_tags(handle: AppHandle, id: String, tags: Vec<String>) -> Result<Snapshot, String> {
+    commit(&handle, |m| organize::set_tags(&mut m.settings, &id, &tags))
+}
+
+#[tauri::command]
+fn get_screens() -> Vec<Screen> {
+    platform::screens()
+}
+
+/// An offset for one screen; without one the screen follows the shared offset again.
+#[tauri::command]
+fn set_monitor_offset(handle: AppHandle, screen: String, offset: Option<(i32, i32)>) -> Result<Snapshot, String> {
+    if !screen.strip_prefix("screen:").is_some_and(|n| n.parse::<u8>().is_ok()) {
+        return Err("Unknown screen".into());
+    }
+    commit(&handle, |m| m.settings.set_monitor_offset(&screen, offset))
+}
+
+#[tauri::command]
+fn preview_backup(app: State<App>) -> BackupPreview {
+    let model = lock(&app);
+    storage::preview_backup(&model.dir, &model.settings)
+}
+
+/// The settings in use become the new backup, so a restore can be taken back.
+#[tauri::command]
+fn restore_backup(handle: AppHandle, fingerprint: String) -> Result<Snapshot, String> {
+    let (restored, startup) = {
+        let app = handle.state::<App>();
+        let model = lock(&app);
+        let restored = storage::read_backup(&model.dir, &fingerprint).map_err(|e| e.to_string())?;
+        (restored, model.settings.run_on_startup_tray)
+    };
+    if restored.run_on_startup_tray != startup {
+        platform::set_startup(restored.run_on_startup_tray)?;
+    }
+    let snapshot = commit(&handle, |m| {
+        m.settings = restored;
+        m.zoom_override = None;
+        m.reload();
+    })?;
+    let _ = handle.emit("library", ());
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -338,6 +534,45 @@ fn reset_settings(handle: AppHandle) -> Result<Snapshot, String> {
 fn save_variant(handle: AppHandle, definition: Definition) -> Result<String, String> {
     let root = PathBuf::from(&lock(&handle.state::<App>()).settings.crosshair_storage_path);
     let id = storage::save_custom(&root, definition).map_err(|e| e.to_string())?;
+    reload_library(&handle)?;
+    select_style(handle, id.clone())?;
+    Ok(id)
+}
+
+/// The drawing behind a grid crosshair, with its layers when it has a `.chgrid` file.
+#[tauri::command]
+fn load_drawing(app: State<App>, id: String) -> Result<Drawing, String> {
+    let model = lock(&app);
+    let def = model.definition(&id).ok_or("Unknown crosshair")?;
+    if def.style.shape != Shape::CustomGrid {
+        return Err("Only crosshairs drawn on a grid can be opened.".into());
+    }
+    let file = def.source_path.as_deref().map(PathBuf::from).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("chgrid")));
+    match file {
+        Some(path) => {
+            let mut drawing = storage::read_drawing(&path).map_err(|e| e.to_string())?;
+            drawing.style_id = id.clone();
+            Ok(drawing)
+        }
+        // Saving this one makes a new drawing and leaves the original alone.
+        None => Ok(Drawing::from_style(&def.style)),
+    }
+}
+
+#[tauri::command]
+fn save_drawing(handle: AppHandle, drawing: Drawing) -> Result<String, String> {
+    let id = {
+        let app = handle.state::<App>();
+        let model = lock(&app);
+        let root = PathBuf::from(&model.settings.crosshair_storage_path);
+        let existing = model
+            .definition(&drawing.style_id)
+            .filter(|d| d.source_type == "creator")
+            .and_then(|d| d.source_path.as_deref())
+            .map(PathBuf::from);
+        let taken: Vec<&str> = model.library.iter().map(Definition::id).collect();
+        storage::save_drawing(&root, drawing, existing.as_deref(), &taken).map_err(|e| e.to_string())?
+    };
     reload_library(&handle)?;
     select_style(handle, id.clone())?;
     Ok(id)
@@ -448,6 +683,20 @@ fn set_game(handle: AppHandle, profile: Profile, style_id: String, enabled: bool
 }
 
 #[tauri::command]
+fn set_loadouts(handle: AppHandle, profile: Profile, loadouts: Vec<Loadout>, active: String) -> Result<Snapshot, String> {
+    commit(&handle, |m| {
+        let mut all = m.profiles();
+        let index = all.iter().position(|p| p.game_id == profile.game_id).unwrap_or_else(|| {
+            all.push(profile.clone());
+            all.len() - 1
+        });
+        all[index].set_loadouts(&loadouts, &active);
+        m.zoom_override = None;
+        m.set_profiles(all);
+    })
+}
+
+#[tauri::command]
 async fn add_game(handle: AppHandle) -> Result<Snapshot, String> {
     let dialog = handle.dialog().file();
     #[cfg(windows)]
@@ -553,9 +802,10 @@ fn set_zoom(handle: AppHandle, zoom: ZoomSettings) -> Result<Snapshot, String> {
     zoom.zoom_percent = zoom.zoom_percent.clamp(200, 1600);
     zoom.position_x_percent = zoom.position_x_percent.min(100);
     zoom.position_y_percent = zoom.position_y_percent.min(100);
-    let snapshot = commit(&handle, |m| m.settings.set_zoom(&zoom))?;
-    apply_zoom(&handle);
-    Ok(snapshot)
+    zoom.animation_duration_ms = zoom.animation_duration_ms.min(5000);
+    zoom.cleanup_radius = zoom.cleanup_radius.clamp(1, 24);
+    zoom.cleanup_strength = zoom.cleanup_strength.min(100);
+    commit(&handle, |m| m.settings.set_zoom(&zoom))
 }
 
 #[cfg(not(windows))]
@@ -587,7 +837,7 @@ fn show_window(handle: &AppHandle) {
         return;
     }
     let _ = WebviewWindowBuilder::new(handle, "main", WebviewUrl::default())
-        .title("Crosshair Overlay")
+        .title("ccrosshair")
         .inner_size(1180.0, 780.0)
         .min_inner_size(900.0, 600.0)
         .background_color(tauri::window::Color(12, 15, 14, 255))
@@ -603,8 +853,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_snapshot, get_library, set_overlay, select_style, toggle_favorite, set_prefs,
-            reset_settings, save_variant, delete_style, restore_style, import_files, export_styles,
-            scan_games, set_game, add_game, open_library_folder, check_update, install_update, set_zoom, zoom_status,
+            reset_settings, preview_backup, restore_backup, get_screens, set_monitor_offset, create_collection, delete_collection, collection_members, set_tags, save_variant, load_drawing, save_drawing, delete_style, restore_style, import_files, export_styles,
+            scan_games, set_game, set_loadouts, add_game, open_library_folder, check_update, install_update, set_zoom, zoom_status,
         ])
         .setup(move |app| {
             // A menu bar app: no Dock icon, and the crosshair may float over full screen apps.
@@ -619,6 +869,7 @@ fn main() {
                 warnings: Vec::new(),
                 foreground: String::new(),
                 zooming: false,
+                zoom_override: None,
                 platform: platform::detect(),
             };
             model.reload();
@@ -649,7 +900,7 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &toggle, &quit])?;
             let mut tray = TrayIconBuilder::new()
-                .tooltip("Crosshair Overlay")
+                .tooltip("ccrosshair")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|handle, event| match event.id().as_ref() {

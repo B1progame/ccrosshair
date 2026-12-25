@@ -16,7 +16,7 @@
   <a href="rust/README.md">Build it yourself</a>
 </p>
 
-> **Version 2** is a full rewrite in Rust. [Download 2.0](https://github.com/B1progame/ccrosshair/releases/latest). A few 1.x features come back in 2.1; your saved data for them is kept.
+> **Version 2** is a full rewrite in Rust. [Download 2.1](https://github.com/B1progame/ccrosshair/releases/latest).
 
 <p align="center">
   <a href="docs/media/promo.mp4"><img src="docs/media/promo.webp" alt="Promo: Crosshair Overlay 2 (click for the video with sound)" width="100%"></a>
@@ -59,7 +59,7 @@
 
 ## Linux and macOS
 
-Experimental, and not released yet. Both are built from source or by the manual GitHub workflow.
+Experimental. The [latest release](https://github.com/B1progame/ccrosshair/releases/latest) has an AppImage, a deb and a dmg. The Flatpak is not available yet.
 
 | | Windows | Linux (X11) | Linux (Wayland, Flatpak) | macOS |
 | --- | --- | --- | --- | --- |
@@ -69,14 +69,13 @@ Experimental, and not released yet. Both are built from source or by the manual 
 
 The Flatpak also has no start at login, game scan or per-game switching.
 
-## Coming in 2.1
+## New in 2.1
 
-The last 1.x features that are not back yet. Your saved data for them is kept in the meantime.
-
-- Per-game loadout editing, custom collections and tags, duplicate finder, compare view
-- Creator layers and reopening a saved drawing
-- Zoom: game-crosshair cleanup mask, activation animation, in, out and reset hotkeys
-- Per-monitor offsets, fullscreen-only mode, settings backup preview
+- Per-game loadouts, collections and tags, duplicate finder, compare view
+- Creator layers and reopening saved drawings
+- Zoom: cover for the game's crosshair, grow-in animation, zoom in, out and reset keys
+- An offset per screen, fullscreen-only mode, preview of the settings backup
+- A light crosshair turns gray on bright backgrounds (Windows)
 
 ## Install
 

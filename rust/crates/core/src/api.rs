@@ -35,6 +35,12 @@ pub struct Platform {
     pub game_scan: bool,
     /// Switching the crosshair by the game in front.
     pub game_profiles: bool,
+    /// A separate offset for each screen.
+    pub monitor_offsets: bool,
+    /// Showing the crosshair only while something fills the screen.
+    pub fullscreen_only: bool,
+    /// Turning the crosshair gray over a bright background.
+    pub gray_on_bright: bool,
     /// Limits worth telling the user, in plain words.
     pub notes: Vec<String>,
 }
@@ -51,9 +57,40 @@ impl Default for Platform {
             startup: true,
             game_scan: true,
             game_profiles: true,
+            monitor_offsets: true,
+            fullscreen_only: true,
+            gray_on_bright: true,
             notes: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Screen {
+    /// `screen:<number>`, the key in `monitor_offsets`.
+    pub id: String,
+    pub width: i32,
+    pub height: i32,
+    pub primary: bool,
+}
+
+/// What restoring the settings backup would change. No file contents or paths.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupPreview {
+    /// Why there is nothing to restore; empty when there is.
+    pub unavailable: String,
+    /// Identifies the previewed file, so only that one is restored.
+    pub fingerprint: String,
+    pub modified_ms: u64,
+    /// Parts of the settings that differ from the current ones.
+    pub changed: Vec<String>,
+    pub games: usize,
+    pub collections: usize,
+    pub favorites: usize,
+    pub zoom_quality: String,
+    pub overlay_enabled: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -83,6 +120,8 @@ pub struct Prefs {
     pub startup: Option<bool>,
     pub offset_x: Option<i32>,
     pub offset_y: Option<i32>,
+    pub fullscreen_only: Option<bool>,
+    pub gray_on_bright: Option<bool>,
     pub pulse: Option<bool>,
     pub pulse_amplitude: Option<i32>,
     pub hotkeys: Option<[String; 4]>,

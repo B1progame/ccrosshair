@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Crosshair Overlay
+Name=ccrosshair
 Comment=Crosshair overlay for games
 Exec=CrosshairOverlay
 Icon=io.github.b1progame.CrosshairOverlay

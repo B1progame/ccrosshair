@@ -55,6 +55,14 @@ pub struct Config {
     pub position_x_percent: u8,
     /// 0 = top edge, 100 = bottom edge of the monitor.
     pub position_y_percent: u8,
+    /// Radius in screen pixels of the circle that covers the game's crosshair. 0 = off.
+    pub cleanup_radius: u32,
+    /// 0..=100
+    pub cleanup_strength: u8,
+    /// Draws the circle so its size can be chosen.
+    pub cleanup_preview: bool,
+    /// How long the window grows in when it appears. 0 = at once.
+    pub animation_ms: u32,
 }
 
 impl Default for Config {
@@ -65,6 +73,10 @@ impl Default for Config {
             size_px: 0,
             position_x_percent: 50,
             position_y_percent: 50,
+            cleanup_radius: 0,
+            cleanup_strength: 100,
+            cleanup_preview: false,
+            animation_ms: 0,
         }
     }
 }
@@ -77,6 +89,9 @@ impl Config {
         }
         self.position_x_percent = self.position_x_percent.min(100);
         self.position_y_percent = self.position_y_percent.min(100);
+        self.cleanup_radius = self.cleanup_radius.min(24);
+        self.cleanup_strength = self.cleanup_strength.min(100);
+        self.animation_ms = self.animation_ms.min(5000);
         self
     }
 }

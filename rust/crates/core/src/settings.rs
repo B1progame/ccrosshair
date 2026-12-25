@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -137,6 +138,16 @@ pub struct ZoomSettings {
     pub position_x_percent: u8,
     pub position_y_percent: u8,
     pub hide_crosshair_when_zoomed: bool,
+    pub zoom_in_hotkey_sequence: String,
+    pub zoom_out_hotkey_sequence: String,
+    pub zoom_reset_hotkey_sequence: String,
+    pub animation_enabled: bool,
+    pub animation_duration_ms: u32,
+    /// Covers the game's own crosshair in the zoom picture, while a game profile is active.
+    pub cleanup_enabled: bool,
+    pub cleanup_radius: u32,
+    pub cleanup_strength: u32,
+    pub cleanup_preview: bool,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -152,6 +163,15 @@ impl Default for ZoomSettings {
             position_x_percent: 50,
             position_y_percent: 50,
             hide_crosshair_when_zoomed: false,
+            zoom_in_hotkey_sequence: "CTRL+ALT+RIGHT".into(),
+            zoom_out_hotkey_sequence: "CTRL+ALT+LEFT".into(),
+            zoom_reset_hotkey_sequence: "CTRL+ALT+HOME".into(),
+            animation_enabled: false,
+            animation_duration_ms: 180,
+            cleanup_enabled: false,
+            cleanup_radius: 5,
+            cleanup_strength: 100,
+            cleanup_preview: false,
             other: Map::new(),
         }
     }
@@ -180,6 +200,48 @@ impl Settings {
         }
     }
 
+    /// Offsets of single screens, keyed `screen:<number>` with the main screen first, as in 1.x.
+    pub fn monitor_offsets(&self) -> BTreeMap<String, (i32, i32)> {
+        let axis = |v: &Value| v.as_i64().filter(|n| (-128..=128).contains(n)).map(|n| n as i32);
+        let map = self.other.get("monitor_offsets").and_then(Value::as_object);
+        map.into_iter()
+            .flatten()
+            .filter_map(|(id, v)| Some((id.clone(), (axis(&v["x"])?, axis(&v["y"])?))))
+            .collect()
+    }
+
+    /// The screen's own offset, else the shared one.
+    pub fn offset_for(&self, screen: &str) -> (i32, i32) {
+        self.monitor_offsets().get(screen).copied().unwrap_or((self.offset_x, self.offset_y))
+    }
+
+    /// `None` returns the screen to the shared offset.
+    pub fn set_monitor_offset(&mut self, screen: &str, offset: Option<(i32, i32)>) {
+        let slot = self.other.entry("monitor_offsets").or_insert_with(|| Value::Object(Map::new()));
+        if !slot.is_object() {
+            *slot = Value::Object(Map::new());
+        }
+        let Some(map) = slot.as_object_mut() else { return };
+        match offset {
+            Some((x, y)) => {
+                map.insert(screen.into(), serde_json::json!({ "x": x.clamp(-128, 128), "y": y.clamp(-128, 128) }));
+            }
+            None => {
+                map.remove(screen);
+            }
+        }
+    }
+
+    /// 1.x calls this `auto_enable_on_fullscreen`.
+    pub fn fullscreen_only(&self) -> bool {
+        self.other.get("auto_enable_on_fullscreen").and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// Turn a light crosshair gray over a bright background. On unless switched off.
+    pub fn gray_on_bright(&self) -> bool {
+        self.other.get("gray_on_bright").and_then(Value::as_bool).unwrap_or(true)
+    }
+
     pub fn zoom(&self) -> ZoomSettings {
         self.other
             .get("beta_zoom")
@@ -190,6 +252,14 @@ impl Settings {
     pub fn set_zoom(&mut self, zoom: &ZoomSettings) {
         if let Ok(value) = serde_json::to_value(zoom) {
             self.other.insert("beta_zoom".into(), value);
+        }
+    }
+
+    /// Magnification after one press of the zoom in (1), zoom out (-1) or reset (0) key.
+    pub fn stepped_zoom(current: u32, direction: i8) -> u32 {
+        match direction {
+            0 => 200,
+            d => (current as i64 + 100 * d.signum() as i64).clamp(200, 1600) as u32,
         }
     }
 
@@ -218,6 +288,34 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_without_its_own_offset_uses_the_shared_one() {
+        let mut s: Settings = serde_json::from_str(
+            r#"{"offset_x":3,"offset_y":4,"monitor_offsets":{"screen:1":{"x":-9,"y":2},"screen:2":{"x":999,"y":0}}}"#,
+        )
+        .unwrap();
+        assert_eq!(s.offset_for("screen:0"), (3, 4));
+        assert_eq!(s.offset_for("screen:1"), (-9, 2));
+        assert_eq!(s.offset_for("screen:2"), (3, 4), "out of range entries are ignored");
+        s.set_monitor_offset("screen:0", Some((500, 1)));
+        assert_eq!(s.offset_for("screen:0"), (128, 1));
+        s.set_monitor_offset("screen:1", None);
+        assert_eq!(s.offset_for("screen:1"), (3, 4));
+        assert_eq!(s.other["monitor_offsets"]["screen:2"]["x"], 999);
+    }
+
+    #[test]
+    fn zoom_keys_step_and_stay_in_range() {
+        assert_eq!(Settings::stepped_zoom(200, 1), 300);
+        assert_eq!(Settings::stepped_zoom(250, -1), 200);
+        assert_eq!(Settings::stepped_zoom(1550, 1), 1600);
+        assert_eq!(Settings::stepped_zoom(900, 0), 200);
+        let s: Settings = serde_json::from_str(r#"{"beta_zoom":{"cleanup_radius":9,"consume_mouse_wheel":true}}"#).unwrap();
+        let zoom = s.zoom();
+        assert_eq!((zoom.cleanup_radius, zoom.animation_duration_ms), (9, 180));
+        assert_eq!(zoom.other["consume_mouse_wheel"], true);
+    }
 
     #[test]
     fn unknown_fields_survive_a_round_trip() {

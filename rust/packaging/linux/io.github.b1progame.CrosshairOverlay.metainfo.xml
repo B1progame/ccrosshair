@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>io.github.b1progame.CrosshairOverlay</id>
-  <name>Crosshair Overlay</name>
+  <name>ccrosshair</name>
   <summary>Crosshair overlay for games</summary>
   <!-- Covers this description file only. The program itself is not open source. -->
   <metadata_license>CC0-1.0</metadata_license>

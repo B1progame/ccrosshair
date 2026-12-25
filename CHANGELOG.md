@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.1.0 - 2026-12-25
+
+- Added per-game loadout editing, custom collections and tags, a duplicate finder and a compare view.
+- Added creator layers and reopening of saved grid drawings (`.chgrid`).
+- Zoom: cover for the game's crosshair, grow-in animation, zoom in, out and reset hotkeys.
+- Added per-screen offsets, a fullscreen-only mode and a preview of the settings backup.
+- A light crosshair now turns gray on bright backgrounds so it stays visible (Windows, can be switched off).
+- Fixed zoom still working while the crosshair was switched off.
+- Fixed settings rows stretching across the whole window.
+- The installed app is now called ccrosshair and has the new logo.
+
+### Known limits
+- The gray switching and the new hotkeys have not been tried inside a game.
+- Per-loadout fire key, cadence, gap expansion and opacity pulse are kept in the file but not applied.
+- Only grid-shaped crosshairs can be reopened in the creator. Collections cannot be renamed.
+- Zoom has no continuous live preview, target-screen choice or mouse-wheel zoom yet.
+
+## 2.0.0
+
+- Full rewrite in Rust with a new interface, a new installer, animated crosshairs and two local AI upscalers.
+
 ## 1.5.3 - 2026-10-06
 
 - Redesigned the Games page with clearer runtime status, profile counts, grouped automation and shortcuts, and focused per-game cards with expandable loadout tuning.

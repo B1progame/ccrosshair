@@ -233,7 +233,7 @@ impl State {
         let shown = if scene.ads_on && self.aiming { scene.ads_style.as_ref() } else { Some(&scene.style) };
         let animate = scene.visible && shown.is_some_and(|s| !s.animation.is_none());
         self.overlay.handle.moving.store(animate || pulsing, Ordering::Relaxed);
-        match frame(&scene, self.aiming, pulsing, self.born.elapsed().as_millis() as u64) {
+        match frame(&scene, self.aiming, pulsing, self.born.elapsed().as_millis() as u64, false) {
             Some((size, pixels)) => self.present(size, &pixels, scene.offset),
             None => self.window.orderOut(None),
         }

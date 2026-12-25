@@ -1,7 +1,9 @@
 use crate::ipc;
+use crate::organize::{Compare, Duplicates, Organize, MAX_COMPARE};
 use crate::state::Ui;
 use crate::widgets::{art, Icon, Segmented};
-use cc_core::{Definition, Style};
+use cc_core::{organize, Definition, Style};
+use serde_json::json;
 use leptos::prelude::*;
 
 const FILTERS: [&str; 5] = ["All", "Favorites", "Mine", "Recent", "Animated"];
@@ -15,6 +17,13 @@ pub fn Library() -> impl IntoView {
     let query = RwSignal::new(String::new());
     let picked = RwSignal::new(Vec::<String>::new());
     let focus = RwSignal::new(ui.snapshot.get_untracked().active_style_id);
+    // A chosen collection takes the place of the filters above it.
+    let collection = RwSignal::new(None::<String>);
+    let naming = RwSignal::new(false);
+    let new_name = RwSignal::new(String::new());
+    let comparing = RwSignal::new(None::<Vec<String>>);
+    let finding = RwSignal::new(false);
+    let collections = Memo::new(move |_| organize::collections(&ui.snapshot.get().settings));
     // Follow the live crosshair until the user looks at another one.
     // A memo only fires when the live crosshair itself changes, not on every setting.
     let live = Memo::new(move |_| ui.snapshot.get().active_style_id);
@@ -24,13 +33,19 @@ pub fn Library() -> impl IntoView {
         let q = query.get().to_lowercase();
         let f = filter.get();
         let s = ui.snapshot.get().settings;
+        let own = organize::tags(&s);
+        let members = collection.get().and_then(|id| organize::collections(&s).into_iter().find(|c| c.id == id));
         ui.library.with(|list| {
             let matches = |d: &&Definition| {
                 q.is_empty()
                     || d.style.display_name.to_lowercase().contains(&q)
                     || d.family.to_lowercase().contains(&q)
                     || d.tags.iter().any(|t| t.to_lowercase().contains(&q))
+                    || own.get(d.id()).is_some_and(|tags| tags.iter().any(|t| t.contains(&q)))
             };
+            if let Some(c) = &members {
+                return list.iter().filter(|d| c.style_ids.iter().any(|id| id == d.id())).filter(matches).cloned().collect();
+            }
             let out: Vec<Definition> = match f {
                 3 => s
                     .recent_style_ids
@@ -88,8 +103,26 @@ pub fn Library() -> impl IntoView {
         <section class="page library">
             <aside class="filters">
                 {FILTERS.iter().enumerate().map(|(i, name)| view! {
-                    <button class:on=move || filter.get() == i on:click=move |_| filter.set(i)>{*name}</button>
+                    <button class:on=move || filter.get() == i && collection.get().is_none()
+                        on:click=move |_| { collection.set(None); filter.set(i) }>{*name}</button>
                 }).collect_view()}
+                <div class="collections">
+                    {move || collections.get().into_iter().map(|c| {
+                        let [a, b, gone] = [c.id.clone(), c.id.clone(), c.id.clone()];
+                        view! {
+                            <div class="collection">
+                                <button class:on=move || collection.get().as_deref() == Some(a.as_str())
+                                    title=c.name.clone() on:click=move |_| collection.set(Some(b.clone()))><span>{c.name.clone()}</span></button>
+                                <button class="icon" aria-label=format!("Delete collection {}", c.name) title="Delete collection"
+                                    on:click=move |_| {
+                                        if collection.get_untracked().as_deref() == Some(gone.as_str()) { collection.set(None) }
+                                        ui.run("delete_collection", json!({ "id": gone.clone() }))
+                                    }><Icon name="close"/></button>
+                            </div>
+                        }
+                    }).collect_view()}
+                    <button class="add" on:click=move |_| naming.set(true)>"New collection"</button>
+                </div>
                 <button class="ghost bottom" on:click=move |_| paste.set(true)><Icon name="pen"/>"Add code"</button>
                 <button class="ghost" on:click=move |_| ui.import()><Icon name="import"/>"Import"</button>
             </aside>
@@ -98,10 +131,12 @@ pub fn Library() -> impl IntoView {
                     <input type="search" placeholder="Filter by name, family or tag" aria-label="Filter crosshairs"
                         on:input=move |e| query.set(event_target_value(&e))/>
                     <span class="count">{move || format!("{} crosshairs", shown.get().len())}</span>
+                    <button class="ghost" on:click=move |_| finding.set(true)>"Duplicates"</button>
                     <button class="ghost" on:click=random>"Surprise me"</button>
                 </div>
                 <Show when=move || shown.get().is_empty()>
                     <p class="empty">{move || match filter.get() {
+                        _ if collection.get().is_some() => "This collection is empty. Ctrl+click crosshairs, then add them.",
                         1 => "No favorites yet. Open a crosshair and press the star.",
                         2 => "Nothing of yours yet. Create one, tune a built-in, or import a file.",
                         3 => "Crosshairs you use show up here.",
@@ -145,12 +180,66 @@ pub fn Library() -> impl IntoView {
                 <Show when=move || !picked.get().is_empty()>
                     <div class="actionbar">
                         <span>{move || format!("{} selected", picked.get().len())}</span>
+                        <button disabled=move || !(2..=MAX_COMPARE).contains(&picked.with(Vec::len))
+                            title="Pick 2 to 4" on:click=move |_| comparing.set(Some(picked.get()))>"Compare"</button>
+                        <Show when=move || !collections.get().is_empty()>
+                            <select aria-label="Add to collection" on:change=move |e| {
+                                let id = event_target_value(&e);
+                                if !id.is_empty() {
+                                    ui.run("collection_members", json!({ "id": id, "styles": picked.get_untracked(), "add": true }));
+                                    ui.say("Added to the collection");
+                                }
+                            }>
+                                <option value="">"Add to"</option>
+                                {move || collections.get().into_iter().map(|c| view! { <option value=c.id>{c.name}</option> }).collect_view()}
+                            </select>
+                        </Show>
+                        <Show when=move || collection.get().is_some()>
+                            <button on:click=move |_| {
+                                ui.run("collection_members", json!({ "id": collection.get_untracked(), "styles": picked.get_untracked(), "add": false }));
+                                picked.set(Vec::new());
+                            }>"Remove"</button>
+                        </Show>
                         <button on:click=move |_| ui.export(picked.get())><Icon name="export"/>"Export"</button>
                         <button class="ghost" on:click=move |_| picked.set(Vec::new())>"Clear"</button>
                     </div>
                 </Show>
             </div>
-            {move || ui.definition(&focus.get()).map(|def| view! { <Inspector def/> })}
+            {move || ui.definition(&focus.get()).map(|def| view! { <Inspector def picked/> })}
+            {move || comparing.get().map(|ids| view! { <Compare ids on_close=Callback::new(move |()| comparing.set(None))/> })}
+            <Show when=move || finding.get()>
+                <Duplicates
+                    on_compare=Callback::new(move |ids: Vec<String>| { finding.set(false); comparing.set(Some(ids)) })
+                    on_select=Callback::new(move |ids: Vec<String>| {
+                        finding.set(false);
+                        collection.set(None);
+                        filter.set(0);
+                        if let Some(first) = ids.first() { focus.set(first.clone()) }
+                        picked.set(ids);
+                    })
+                    on_close=Callback::new(move |()| finding.set(false))/>
+            </Show>
+            <Show when=move || naming.get()>
+                <div class="scrim" on:click=move |_| naming.set(false)>
+                    <div class="dialog" role="dialog" aria-label="New collection" on:click=|e| e.stop_propagation()>
+                        <h2>"New collection"</h2>
+                        <p>{move || match picked.with(Vec::len) {
+                            0 => "Add crosshairs later with Ctrl+click or from the panel on the right.".to_string(),
+                            n => format!("Starts with the {n} selected."),
+                        }}</p>
+                        <input placeholder="Name" aria-label="Collection name" maxlength="64" prop:value=move || new_name.get()
+                            on:input=move |e| new_name.set(event_target_value(&e))/>
+                        <div class="row">
+                            <button class="ghost" on:click=move |_| naming.set(false)>"Cancel"</button>
+                            <button class="primary" disabled=move || new_name.get().trim().is_empty() on:click=move |_| {
+                                ui.run("create_collection", json!({ "name": new_name.get_untracked(), "styles": picked.get_untracked() }));
+                                new_name.set(String::new());
+                                naming.set(false);
+                            }>"Create"</button>
+                        </div>
+                    </div>
+                </div>
+            </Show>
             <Show when=move || paste.get()>
                 <div class="scrim" on:click=move |_| paste.set(false)>
                     <div class="dialog" role="dialog" aria-label="Add a share code" on:click=|e| e.stop_propagation()>
@@ -169,7 +258,7 @@ pub fn Library() -> impl IntoView {
 }
 
 #[component]
-fn Inspector(def: Definition) -> impl IntoView {
+fn Inspector(def: Definition, picked: RwSignal<Vec<String>>) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let id = def.id().to_string();
     let original = def.style.clone();
@@ -181,6 +270,7 @@ fn Inspector(def: Definition) -> impl IntoView {
     });
     let mine = matches!(def.source_type.as_str(), "custom" | "creator");
     let grid = def.style.shape == cc_core::Shape::CustomGrid;
+    let compare_id = StoredValue::new(id.clone());
     let favorite = {
         let id = id.clone();
         Memo::new(move |_| ui.snapshot.get().settings.favorite_style_ids.contains(&id))
@@ -265,7 +355,19 @@ fn Inspector(def: Definition) -> impl IntoView {
                     <button class="ghost" on:click={let original = original.clone(); move |_| draft.set(original.clone())}>"Revert"</button>
                 </div>
             </Show>
+            {grid.then(|| view! {
+                <button class="ghost" on:click=move |_| ui.open_drawing(compare_id.get_value())><Icon name="pen"/>"Edit drawing"</button>
+            })}
+            <Organize id=compare_id.get_value()/>
             <div class="row">
+                <button class="ghost" class:on=move || picked.with(|p| p.contains(&compare_id.get_value()))
+                    title="Add to the selection to compare" on:click=move |_| picked.update(|p| {
+                        let id = compare_id.get_value();
+                        match p.iter().position(|x| *x == id) {
+                            Some(i) => { p.remove(i); }
+                            None => p.push(id),
+                        }
+                    })>"Compare"</button>
                 <button class="ghost" on:click=move |_| {
                     let text = cc_core::share::encode(&draft.get_untracked());
                     ui.copy(text);

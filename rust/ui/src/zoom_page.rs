@@ -1,4 +1,4 @@
-use crate::settings_page::combo_or_plain;
+use crate::settings_page::{combo, combo_or_plain};
 use crate::state::Ui;
 use crate::widgets::{Segmented, Switch};
 use cc_core::api::ZoomStatus;
@@ -46,6 +46,42 @@ pub fn ZoomPage() -> impl IntoView {
         _ => 0,
     });
     let enabled = Signal::derive(move || zoom().zoom_enabled);
+    // A number with its unit, saved when the slider is let go.
+    let amount = move |label: &'static str, min: u32, max: u32, step: u32, unit: &'static str, get: fn(&ZoomSettings) -> u32, set: fn(&mut ZoomSettings, u32)| {
+        view! {
+            <label class="line">
+                <span>{label}</span>
+                <span class="range">
+                    <input type="range" min=min max=max step=step prop:value=move || get(&zoom())
+                        on:change=move |e| if let Ok(v) = event_target_value(&e).parse() { change(&|z| set(z, v)) }/>
+                    <output>{move || format!("{}{unit}", get(&zoom()))}</output>
+                </span>
+            </label>
+        }
+    };
+    let adjust_key = move |label: &'static str, get: fn(&ZoomSettings) -> &String, set: fn(&mut ZoomSettings, String)| {
+        let waiting = RwSignal::new(false);
+        view! {
+            <div class="line">
+                <span>{label}</span>
+                <button class="hotkey" class:recording=move || waiting.get()
+                    on:click=move |_| waiting.set(true)
+                    on:blur=move |_| waiting.set(false)
+                    on:keydown=move |e| {
+                        if !waiting.get() { return }
+                        e.prevent_default();
+                        e.stop_propagation();
+                        if e.key() == "Escape" { waiting.set(false); return }
+                        let Some(text) = combo(&e) else { return };
+                        waiting.set(false);
+                        change(&|z| set(z, text.clone()));
+                    }>
+                    {move || if waiting.get() { "Press keys".to_string() } else { get(&zoom()).replace('+', " ") }}
+                </button>
+            </div>
+        }
+    };
+    let cleanup = Signal::derive(move || zoom().cleanup_enabled);
     let percent = |label: &'static str, min: u32, max: u32, step: u32, get: fn(&ZoomSettings) -> u32, set: fn(&mut ZoomSettings, u32)| {
         view! {
             <label class="line">
@@ -111,6 +147,40 @@ pub fn ZoomPage() -> impl IntoView {
                         }}</span>
                     </div>
                 </div></div>
+            </div>
+            <div class="only" class:off=move || !enabled.get()>
+                <div class="group">
+                    <h2>"While zoomed"</h2>
+                    <p>"Step the magnification by 100% without opening the app."</p>
+                    {adjust_key("Zoom in", |z| &z.zoom_in_hotkey_sequence, |z, v| z.zoom_in_hotkey_sequence = v)}
+                    {adjust_key("Zoom out", |z| &z.zoom_out_hotkey_sequence, |z, v| z.zoom_out_hotkey_sequence = v)}
+                    {adjust_key("Back to 200%", |z| &z.zoom_reset_hotkey_sequence, |z, v| z.zoom_reset_hotkey_sequence = v)}
+                    <div class="line">
+                        <span>"Grow in when it appears"</span>
+                        <Switch label="Activation animation" checked=Signal::derive(move || zoom().animation_enabled)
+                            on_change=move |v| change(&|z| z.animation_enabled = v)/>
+                    </div>
+                    <Show when=move || zoom().animation_enabled>
+                        {amount("Animation length", 60, 600, 20, " ms", |z| z.animation_duration_ms, |z, v| z.animation_duration_ms = v)}
+                    </Show>
+                </div>
+                <div class="group">
+                    <h2>"Cover the game's crosshair"</h2>
+                    <p>"Fills a small circle in the middle of the zoomed picture from the pixels around it. It works only while a game profile is active, leaves the picture alone when the two sides differ too much, and cannot show what the game's crosshair hides."</p>
+                    <div class="line">
+                        <span>"Cover it"</span>
+                        <Switch label="Cover the game crosshair" checked=cleanup on_change=move |v| change(&|z| z.cleanup_enabled = v)/>
+                    </div>
+                    <Show when=move || cleanup.get()>
+                        {amount("Circle radius", 1, 24, 1, " px", |z| z.cleanup_radius, |z, v| z.cleanup_radius = v)}
+                        {amount("Strength", 0, 100, 5, "%", |z| z.cleanup_strength, |z, v| z.cleanup_strength = v)}
+                        <div class="line">
+                            <span>"Show the circle"</span>
+                            <Switch label="Show the circle" checked=Signal::derive(move || zoom().cleanup_preview)
+                                on_change=move |v| change(&|z| z.cleanup_preview = v)/>
+                        </div>
+                    </Show>
+                </div>
             </div>
             <p class="hint">"The AI upscaler is experimental: it sharpens a little and costs more time than Balanced. Zoom can break the rules of competitive games. A single letter as the key also reacts while you type."</p>
         </section>

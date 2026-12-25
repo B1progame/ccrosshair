@@ -124,6 +124,62 @@ pub fn resize<const C: usize>(
     }
 }
 
+/// Covers the game's own crosshair in the middle of an RGB image by blending, row by row, between
+/// the pixels just left and right of a circle. Pixels outside the circle are not touched. When the
+/// two sides of the middle row differ too much it does nothing and returns false. It cannot bring
+/// back what the game's crosshair hides. `preview` draws the circle. Ported from 1.x.
+pub fn clean_center(rgb: &mut [u8], width: usize, height: usize, radius: u32, strength: u8, preview: bool) -> bool {
+    let radius = radius as usize;
+    if radius == 0 || width < radius * 2 + 2 || height < radius * 2 + 2 || rgb.len() != width * height * 3 {
+        return false;
+    }
+    let (cx, cy) = (width / 2, height / 2);
+    let r = radius.min(cx.saturating_sub(1)).min(cy.saturating_sub(1)).min(width - 2 - cx).min(height - 1 - cy);
+    if r == 0 {
+        return false;
+    }
+    let at = |x: usize, y: usize| (y * width + x) * 3;
+    let (left, right) = (at(cx - r - 1, cy), at(cx + r + 1, cy));
+    let delta = (0..3).map(|c| rgb[left + c].abs_diff(rgb[right + c])).max().unwrap_or(0);
+    // 1.x gives up below a confidence of 0.15, a difference of 136.
+    let applied = 1.0 - delta as f32 / 160.0 >= 0.15;
+    if applied {
+        let opacity = strength.min(100) as f32 / 100.0;
+        let limit = (r as f32 + 0.5) * (r as f32 + 0.5);
+        for y in cy - r..=cy + r {
+            let dy = y as i64 - cy as i64;
+            let half = ((r * r).saturating_sub((dy * dy) as usize) as f64).sqrt() as usize;
+            let a = at(cx - half - 1, y);
+            let b = at(cx + half + 1, y);
+            let from = [rgb[a], rgb[a + 1], rgb[a + 2]];
+            let to = [rgb[b], rgb[b + 1], rgb[b + 2]];
+            for x in cx - half..=cx + half {
+                let dx = x as f32 - cx as f32;
+                if dx * dx + (dy * dy) as f32 > limit {
+                    continue;
+                }
+                let t = ((x + half - cx) as f32 + 0.5) / (2 * half + 1) as f32;
+                let pixel = at(x, y);
+                for c in 0..3 {
+                    let fill = from[c] as f32 + (to[c] as f32 - from[c] as f32) * t;
+                    rgb[pixel + c] = byte(rgb[pixel + c] as f32 + (fill - rgb[pixel + c] as f32) * opacity);
+                }
+            }
+        }
+    }
+    if preview {
+        for y in 0..height {
+            for x in 0..width {
+                let d = (x as f32 - cx as f32).hypot(y as f32 - cy as f32);
+                if (d - r as f32).abs() < 0.5 {
+                    rgb[at(x, y)..at(x, y) + 3].copy_from_slice(&[255, 70, 210]);
+                }
+            }
+        }
+    }
+    applied
+}
+
 fn byte(v: f32) -> u8 {
     v.round().clamp(0.0, 255.0) as u8
 }
@@ -174,6 +230,41 @@ mod tests {
         assert_eq!(out, [0, 0, 200, 200]);
         resize::<1>(&[0, 200], (2, 1), (4, 1), Filter::Bilinear, &mut out);
         assert_eq!(out, [0, 50, 150, 200]);
+    }
+
+    /// A grey field with a white block in the middle, standing in for a game crosshair.
+    fn marked(side: usize, left: u8, right: u8) -> Vec<u8> {
+        let mut rgb = Vec::new();
+        for y in 0..side {
+            for x in 0..side {
+                let base = if x < side / 2 { left } else { right };
+                let mark = x.abs_diff(side / 2) <= 1 && y.abs_diff(side / 2) <= 1;
+                rgb.extend([if mark { 255 } else { base }; 3]);
+            }
+        }
+        rgb
+    }
+
+    #[test]
+    fn cleanup_covers_only_the_circle_and_abstains_on_a_hard_edge() {
+        let side = 21;
+        let mut rgb = marked(side, 80, 80);
+        assert!(clean_center(&mut rgb, side, side, 4, 100, false));
+        assert!(rgb.iter().all(|&v| v == 80));
+
+        let mut half = marked(side, 80, 80);
+        assert!(clean_center(&mut half, side, side, 4, 50, false));
+        assert!((166..=169).contains(&half[(10 * side + 10) * 3]));
+
+        let source = marked(side, 0, 200);
+        let mut kept = source.clone();
+        assert!(!clean_center(&mut kept, side, side, 4, 100, false));
+        assert_eq!(kept, source);
+        assert!(!clean_center(&mut kept, side, side, 4, 100, true));
+        assert_ne!(kept, source, "the preview circle is still drawn");
+
+        let mut small = marked(9, 80, 80);
+        assert!(!clean_center(&mut small, 9, 9, 24, 100, false), "too small for the circle");
     }
 
     #[test]

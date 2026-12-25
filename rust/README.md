@@ -1,6 +1,6 @@
 # Crosshair Overlay 2 (Rust)
 
-A rewrite of the app in `../src` and `../frontend`. Released as 2.0. See "Still missing" for what 1.x had that is not back.
+A rewrite of the app in `../src` and `../frontend`. Version 2.1. See "Still missing" for what 1.x had that is not back.
 
 ## Build
 
@@ -28,11 +28,19 @@ that, set `CROSSHAIR_DATA_DIR` to an empty folder first. Do not run 1.x and 2 at
 | `installer` | the setup program |
 | `packaging/linux` | Flatpak manifest and desktop files |
 
+## Added in 2.1
+
+- Per-game loadouts, custom collections and tags, duplicate finder, compare view
+- Creator layers and reopening saved drawings (`.chgrid`, as in 1.x)
+- Zoom: cover for the game's crosshair, grow-in animation, zoom in / out / reset keys
+- An offset per screen, fullscreen-only mode, preview of the settings backup
+- A light crosshair turns gray over a bright background (Windows; exclusive full screen cannot be read)
+
 ## Still missing compared with 1.5.3
 
-- Per-game loadout editing, custom collections and tags, duplicate finder, compare view
-- Creator layers and reopening a saved drawing
-- Zoom: the game-crosshair cleanup mask, activation animation, in/out/reset hotkeys
-- Per-monitor offsets (one global offset instead), fullscreen-only mode, settings backup preview
+- Per loadout: held-fire cadence, fire key, gap expansion and opacity pulse (kept in the file, not applied)
+- Zoom: continuous live preview, a choice of target screen, mouse-wheel zoom
+- Creator: line tool, brush size, changing the grid size; turning non-grid crosshairs into drawings
+- The compatibility page
 
 Settings for these are kept untouched in `settings.json`, so 1.x still sees them.

@@ -449,7 +449,7 @@ impl State<'_> {
         let animate = scene.visible && shown.is_some_and(|s| !s.animation.is_none());
         self.next_frame = animate.then(|| self.next_frame.unwrap_or_else(|| Instant::now() + FRAME));
         let pulsing = self.pulse_until.is_some();
-        let Some((size, pixels)) = frame(&scene, self.aiming, pulsing, self.born.elapsed().as_millis() as u64) else {
+        let Some((size, pixels)) = frame(&scene, self.aiming, pulsing, self.born.elapsed().as_millis() as u64, false) else {
             self.conn.unmap_window(self.window.id)?;
             self.window.mapped = false;
             self.conn.flush()?;

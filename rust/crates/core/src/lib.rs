@@ -1,5 +1,9 @@
 pub mod api;
+pub mod contrast;
+pub mod creator;
 pub mod geometry;
+pub mod loadout;
+pub mod organize;
 pub mod settings;
 pub mod share;
 pub mod style;
@@ -12,6 +16,13 @@ pub mod raster;
 pub mod storage;
 
 pub use settings::Settings;
+
+/// "#RRGGBB" to its three bytes.
+pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let h = text.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii())?;
+    let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([p(0)?, p(2)?, p(4)?])
+}
 pub use style::{Animation, Definition, Shape, Style};
 
 const CATALOG: &str = include_str!("../assets/catalog.json");

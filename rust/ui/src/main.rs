@@ -2,6 +2,8 @@ mod create;
 mod games;
 mod ipc;
 mod library;
+mod loadouts;
+mod organize;
 mod settings_page;
 mod state;
 mod widgets;
@@ -117,7 +119,11 @@ fn NowBar() -> impl IntoView {
                 <small>{move || {
                     let game = ui.snapshot.get().active_game;
                     if !game.is_empty() { format!("Game profile: {game}") }
-                    else if on.get() { "Showing on screen".into() }
+                    else if on.get() {
+                        let s = ui.snapshot.get();
+                        if s.platform.fullscreen_only && s.settings.fullscreen_only() { "Shows in full screen".into() }
+                        else { "Showing on screen".into() }
+                    }
                     else { "Hidden".into() }
                 }}</small>
             </div>

@@ -14,6 +14,9 @@ pub fn detect() -> Platform {
 pub fn detect() -> Platform {
     Platform {
         os: "macos".into(),
+        monitor_offsets: false,
+        fullscreen_only: false,
+        gray_on_bright: false,
         zoom: false,
         update: false,
         notes: vec!["Games running in exclusive full screen may cover the crosshair; use windowed or borderless.".into()],
@@ -47,8 +50,53 @@ pub fn detect() -> Platform {
         startup: !flatpak,
         game_scan: !flatpak,
         game_profiles: display && !flatpak,
+        monitor_offsets: false,
+        fullscreen_only: false,
+        gray_on_bright: false,
         notes,
     }
+}
+
+/// Every monitor as (handle, area, main), the main one first: the order 1.x numbers them in.
+#[cfg(windows)]
+pub fn monitors() -> Vec<(isize, windows_sys::Win32::Foundation::RECT, bool)> {
+    use windows_sys::Win32::Foundation::{LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> i32 {
+        let list = &mut *(list as *mut Vec<(isize, RECT, bool)>);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) != 0 {
+            // 1 is MONITORINFOF_PRIMARY.
+            list.push((monitor as isize, info.rcMonitor, info.dwFlags & 1 != 0));
+        }
+        1
+    }
+    let mut list: Vec<(isize, RECT, bool)> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(add), &mut list as *mut _ as LPARAM);
+    }
+    list.sort_by_key(|m| !m.2);
+    list
+}
+
+#[cfg(windows)]
+pub fn screens() -> Vec<cc_core::api::Screen> {
+    monitors()
+        .iter()
+        .enumerate()
+        .map(|(i, (_, r, primary))| cc_core::api::Screen {
+            id: format!("screen:{i}"),
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+            primary: *primary,
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub fn screens() -> Vec<cc_core::api::Screen> {
+    Vec::new()
 }
 
 #[cfg(windows)]
@@ -121,7 +169,7 @@ pub fn set_startup(on: bool) -> Result<(), String> {
             }
         }
         Some(format!(
-            "[Desktop Entry]\nType=Application\nName=Crosshair Overlay\nExec=\"{quoted}\" --tray-start\nTerminal=false\n"
+            "[Desktop Entry]\nType=Application\nName=ccrosshair\nExec=\"{quoted}\" --tray-start\nTerminal=false\n"
         ))
     } else {
         None

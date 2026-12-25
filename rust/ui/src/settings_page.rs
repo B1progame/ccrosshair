@@ -1,9 +1,8 @@
 use crate::state::Ui;
 use crate::widgets::{Segmented, Switch};
-use cc_core::api::{Prefs, UpdateInfo};
+use cc_core::api::{BackupPreview, Prefs, Screen, UpdateInfo};
 use leptos::task::spawn_local;
 use cc_core::settings::{AdsAction, AdsMode};
-use cc_core::Settings;
 use leptos::prelude::*;
 use serde_json::json;
 
@@ -16,6 +15,17 @@ const ACCENTS: [&str; 6] = ["#67D4AE", "#5B9DFF", "#A923E2", "#FF6B8A", "#FFB454
 pub fn SettingsPage() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let confirm = RwSignal::new(false);
+    let backup = RwSignal::new(None::<BackupPreview>);
+    let review = move |_: leptos::ev::MouseEvent| {
+        spawn_local(async move {
+            match crate::ipc::call::<BackupPreview>("preview_backup", json!({})).await {
+                Ok(preview) => {
+                    backup.try_set(Some(preview));
+                }
+                Err(e) => ui.error(e),
+            }
+        });
+    };
     let settings = move || ui.snapshot.get().settings;
     let ads = Signal::derive(move || {
         let r = settings().reactive;
@@ -32,14 +42,38 @@ pub fn SettingsPage() -> impl IntoView {
         _ => 0,
     });
 
-    let offset = move |label: &'static str, get: fn(&Settings) -> i32, set: fn(i32) -> Prefs| {
+    let screens = RwSignal::new(Vec::<Screen>::new());
+    spawn_local(async move {
+        if let Ok(list) = crate::ipc::call::<Vec<Screen>>("get_screens", json!({})).await {
+            screens.try_set(list);
+        }
+    });
+    // "" edits the offset every screen shares.
+    let screen = RwSignal::new(String::new());
+    let position = move || {
+        let s = settings();
+        match screen.get().as_str() {
+            "" => (s.offset_x, s.offset_y),
+            id => s.offset_for(id),
+        }
+    };
+    let own_offset = move || settings().monitor_offsets().contains_key(&screen.get());
+    let offset = move |label: &'static str, axis: usize| {
         view! {
             <label class="line">
                 <span>{label}</span>
                 <span class="range">
-                    <input type="range" min="-128" max="128" prop:value=move || get(&settings())
-                        on:change=move |e| if let Ok(v) = event_target_value(&e).parse() { ui.prefs(set(v)) }/>
-                    <output>{move || format!("{} px", get(&settings()))}</output>
+                    <input type="range" min="-128" max="128" prop:value=move || [position().0, position().1][axis]
+                        on:change=move |e| {
+                            let Ok(v) = event_target_value(&e).parse::<i32>() else { return };
+                            let (mut x, mut y) = position();
+                            if axis == 0 { x = v } else { y = v }
+                            match screen.get_untracked() {
+                                id if id.is_empty() => ui.prefs(Prefs { offset_x: Some(x), offset_y: Some(y), ..Prefs::default() }),
+                                id => ui.run("set_monitor_offset", json!({ "screen": id, "offset": [x, y] })),
+                            }
+                        }/>
+                    <output>{move || format!("{} px", [position().0, position().1][axis])}</output>
                 </span>
             </label>
         }
@@ -122,8 +156,39 @@ pub fn SettingsPage() -> impl IntoView {
                         <output>{move || format!("{}%", settings().global_size_percent)}</output>
                     </span>
                 </label>
-                {offset("Position, left or right", |s| s.offset_x, |v| Prefs { offset_x: Some(v), ..Prefs::default() })}
-                {offset("Position, up or down", |s| s.offset_y, |v| Prefs { offset_y: Some(v), ..Prefs::default() })}
+                // Only worth showing with a second screen.
+                <Show when=move || { ui.snapshot.get().platform.monitor_offsets && screens.with(|l| l.len() > 1) }>
+                    <div class="line">
+                        <span>"Position for"</span>
+                        <span class="range">
+                            <Show when=own_offset>
+                                <button class="ghost" on:click=move |_| ui.run("set_monitor_offset", json!({ "screen": screen.get_untracked(), "offset": null }))>
+                                    "Use the shared one"
+                                </button>
+                            </Show>
+                            <select aria-label="Screen" on:change=move |e| screen.set(event_target_value(&e))>
+                                <option value="">"All screens"</option>
+                                {move || screens.get().into_iter().enumerate().map(|(i, s)| view! {
+                                    <option value=s.id.clone() selected=move || screen.get_untracked() == format!("screen:{i}")>
+                                        {format!("Screen {}, {} × {}{}", i + 1, s.width, s.height, if s.primary { " (main)" } else { "" })}
+                                    </option>
+                                }).collect_view()}
+                            </select>
+                        </span>
+                    </div>
+                </Show>
+                {offset("Position, left or right", 0)}
+                {offset("Position, up or down", 1)}
+                <div class="line" class:off=move || !ui.snapshot.get().platform.fullscreen_only>
+                    <span>"Only while something is full screen (a game profile in front also counts)"</span>
+                    <Switch label="Fullscreen only" checked=Signal::derive(move || settings().fullscreen_only())
+                        on_change=move |v| ui.prefs(Prefs { fullscreen_only: Some(v), ..Prefs::default() })/>
+                </div>
+                <div class="line" class:off=move || !ui.snapshot.get().platform.gray_on_bright>
+                    <span>"Turn gray on bright backgrounds"</span>
+                    <Switch label="Gray on bright backgrounds" checked=Signal::derive(move || settings().gray_on_bright())
+                        on_change=move |v| ui.prefs(Prefs { gray_on_bright: Some(v), ..Prefs::default() })/>
+                </div>
                 <div class="line">
                     <span>"Spread on left click"</span>
                     <Switch label="Fire pulse" checked=Signal::derive(move || settings().reactive.pulse_on())
@@ -164,6 +229,10 @@ pub fn SettingsPage() -> impl IntoView {
                     })>"Open folder"</button>
                 </div>
                 <div class="line">
+                    <span>"Settings backup, from before your last change"</span>
+                    <button class="ghost" on:click=review>"Review"</button>
+                </div>
+                <div class="line">
                     <span>"Reset settings. Crosshairs, favorites and game profiles stay."</span>
                     <button class="ghost danger" on:click=move |_| confirm.set(true)>"Reset"</button>
                 </div>
@@ -172,6 +241,7 @@ pub fn SettingsPage() -> impl IntoView {
             <About/>
             <p class="hint">"Some games and tournaments forbid overlays. Check the rules before you use one. Borderless mode works best."</p>
 
+            {move || backup.get().map(|preview| view! { <Backup preview on_close=Callback::new(move |()| backup.set(None))/> })}
             <Show when=move || confirm.get()>
                 <div class="scrim" on:click=move |_| confirm.set(false)>
                     <div class="dialog" role="alertdialog" aria-label="Reset settings" on:click=|e| e.stop_propagation()>
@@ -188,6 +258,39 @@ pub fn SettingsPage() -> impl IntoView {
     }
 }
 
+#[component]
+fn Backup(preview: BackupPreview, on_close: Callback<()>) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let usable = preview.unavailable.is_empty();
+    let same = preview.changed.is_empty();
+    let date = String::from(js_sys::Date::new(&(preview.modified_ms as f64).into()).to_locale_string("default", &js_sys::Object::new()));
+    let fingerprint = preview.fingerprint.clone();
+    let facts = format!(
+        "Saved {date}. Game profiles: {}. Collections: {}. Favorites: {}. Zoom quality: {}. Crosshair: {}.",
+        preview.games, preview.collections, preview.favorites, preview.zoom_quality,
+        if preview.overlay_enabled { "shown" } else { "hidden" },
+    );
+    view! {
+        <div class="scrim" on:click=move |_| on_close.run(())>
+            <div class="dialog" role="alertdialog" aria-label="Settings backup" on:click=|e| e.stop_propagation()>
+                <h2>"Settings backup"</h2>
+                <p>{if usable { facts } else { preview.unavailable.clone() }}</p>
+                {usable.then(|| view! {
+                    <p>{if same { "It matches the settings in use." } else { "Restoring changes:" }}</p>
+                    <ul class="changes">{preview.changed.clone().into_iter().map(|c| view! { <li>{c}</li> }).collect_view()}</ul>
+                })}
+                <div class="row">
+                    <button class="ghost" on:click=move |_| on_close.run(())>"Close"</button>
+                    <button class="primary" disabled=!usable || same on:click=move |_| {
+                        ui.run("restore_backup", json!({ "fingerprint": fingerprint.clone() }));
+                        on_close.run(());
+                    }>"Restore"</button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
 /// "CTRL+ALT+K" from a key press. A plain letter is refused so typing is never captured.
 pub fn combo_or_plain(e: &web_sys::KeyboardEvent) -> Option<String> {
     combo(e).or_else(|| {
@@ -196,7 +299,7 @@ pub fn combo_or_plain(e: &web_sys::KeyboardEvent) -> Option<String> {
     })
 }
 
-fn combo(e: &web_sys::KeyboardEvent) -> Option<String> {
+pub fn combo(e: &web_sys::KeyboardEvent) -> Option<String> {
     let key = e.key();
     let name = match key.as_str() {
         "ArrowUp" => "UP".into(),
@@ -343,7 +446,7 @@ fn About() -> impl IntoView {
         <div class="group">
             <h2>"About"</h2>
             <div class="line">
-                <span>"Crosshair Overlay"</span>
+                <span>"ccrosshair"</span>
                 <span class="status">{concat!("Version ", env!("CARGO_PKG_VERSION"))}</span>
             </div>
             <div class="line">

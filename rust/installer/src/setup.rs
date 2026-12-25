@@ -29,7 +29,9 @@ const RUNTIME_BYTES: [&[u8]; 5] = [
 ];
 pub const LICENSE: &str = include_str!("../../../LICENSE");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const NAME: &str = "Crosshair Overlay";
+const NAME: &str = "ccrosshair";
+/// Shortcut names used before; removed on upgrade and uninstall.
+const OLD_NAME: &str = "Crosshair Overlay";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{7A5D8182-0C3B-4F94-A22B-B267C5E33927}_is1";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "CCCrosshairOverlay";
@@ -118,8 +120,19 @@ impl Env {
         }
     }
 
+    /// Removes shortcuts made under the old name, only where they point into `dir`.
+    fn remove_old_shortcuts(&self, dir: &Path) {
+        let Some(programs) = self.menu.parent() else { return };
+        let menu = programs.join(OLD_NAME);
+        remove_shortcut(&menu.join(format!("{OLD_NAME}.lnk")), dir);
+        remove_shortcut(&menu.join(format!("Uninstall {OLD_NAME}.lnk")), dir);
+        remove_shortcut(&self.desktop.join(format!("{OLD_NAME}.lnk")), dir);
+        // Only succeeds when nothing else is left in it.
+        let _ = std::fs::remove_dir(menu);
+    }
+
     pub fn has_desktop_shortcut(&self) -> bool {
-        self.desktop.join(format!("{NAME}.lnk")).is_file()
+        [NAME, OLD_NAME].iter().any(|n| self.desktop.join(format!("{n}.lnk")).is_file())
     }
 
     pub fn has_autostart(&self) -> bool {
@@ -143,7 +156,7 @@ impl Env {
         self.log(&format!("closed {closed} running instance(s)"));
         let legacy = rules::has_legacy_layout(&dir);
 
-        step(40, "Copying Crosshair Overlay");
+        step(40, "Copying ccrosshair");
         write_atomic(&exe, APP_BYTES)?;
         for (name, bytes) in RUNTIME_FILES.iter().zip(RUNTIME_BYTES) {
             write_atomic(&dir.join(name), bytes)?;
@@ -170,6 +183,7 @@ impl Env {
 
         step(74, "Creating shortcuts");
         fs::create_dir_all(&self.menu).map_err(|e| format!("Cannot create the Start menu folder: {e}"))?;
+        self.remove_old_shortcuts(&dir);
         win::create_shortcut(&self.menu.join(format!("{NAME}.lnk")), &exe, "")?;
         win::create_shortcut(&self.menu.join(format!("Uninstall {NAME}.lnk")), &uninstaller, "--uninstall")?;
         let desktop_link = self.desktop.join(format!("{NAME}.lnk"));
@@ -230,7 +244,7 @@ impl Env {
         let dir = me.parent().ok_or("Unknown location.")?;
         let named = me.file_name().is_some_and(|n| n.eq_ignore_ascii_case(UNINSTALLER));
         if !named || !dir.join(APP_EXE).is_file() {
-            return Err("Run uninstall.exe from the Crosshair Overlay folder.".into());
+            return Err("Run uninstall.exe from the folder ccrosshair is installed in.".into());
         }
         self.check_dir(&dir.to_string_lossy())
     }
@@ -254,6 +268,7 @@ impl Env {
         }
 
         step(70, "Removing shortcuts");
+        self.remove_old_shortcuts(&dir);
         remove_shortcut(&self.menu.join(format!("{NAME}.lnk")), &dir);
         remove_shortcut(&self.menu.join(format!("Uninstall {NAME}.lnk")), &dir);
         remove_shortcut(&self.desktop.join(format!("{NAME}.lnk")), &dir);

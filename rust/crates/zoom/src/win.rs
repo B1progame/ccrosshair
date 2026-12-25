@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ai::{Model, SuperResolution};
-use crate::image::{resize, Filter};
+use crate::image::{clean_center, resize, Filter};
 use crate::{Command, Config, Quality, Status};
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -334,6 +334,19 @@ struct Renderer {
     captured: Vec<u8>,
     enhanced: Vec<u8>,
     scaled: Vec<u8>,
+    /// When the window appeared, for the grow-in.
+    shown_since: Option<Instant>,
+    grown: Option<Surface>,
+    shrunk: Vec<u8>,
+}
+
+/// Size of the growing window relative to its final one: 72% at first, easing out to 100%.
+fn growth(elapsed: Duration, total_ms: u32) -> f32 {
+    if total_ms == 0 {
+        return 1.0;
+    }
+    let t = (elapsed.as_secs_f32() * 1000.0 / total_ms as f32).min(1.0);
+    0.72 + 0.28 * (1.0 - (1.0 - t).powi(3))
 }
 
 impl Renderer {
@@ -397,6 +410,9 @@ impl Renderer {
         )?;
 
         let source = capture_side as usize;
+        if config.cleanup_radius > 0 {
+            clean_center(&mut self.captured, source, source, config.cleanup_radius, config.cleanup_strength, config.cleanup_preview);
+        }
         let mut backend = "CPU";
         let mut enhanced = false;
         let mut output_side = 0;
@@ -441,11 +457,20 @@ impl Renderer {
             self.window = Some(Window::new()?);
         }
         if let Some(window) = &self.window {
-            window.present(
-                panel,
-                monitor.left + (width - side) * config.position_x_percent as i32 / 100,
-                monitor.top + (height - side) * config.position_y_percent as i32 / 100,
-            )?;
+            let x = monitor.left + (width - side) * config.position_x_percent as i32 / 100;
+            let y = monitor.top + (height - side) * config.position_y_percent as i32 / 100;
+            let shown = self.shown_since.get_or_insert_with(Instant::now).elapsed();
+            let small = (side as f32 * growth(shown, config.animation_ms)).round() as i32;
+            if small < side {
+                let (from, to) = (side as usize, small as usize);
+                resize::<4>(panel.pixels(), (from, from), (to, to), Filter::Bilinear, &mut self.shrunk);
+                let grown = Surface::sized(&mut self.grown, to)?;
+                grown.pixels().copy_from_slice(&self.shrunk);
+                window.present(grown, x + (side - small) / 2, y + (side - small) / 2)?;
+            } else {
+                self.grown = None;
+                window.present(panel, x, y)?;
+            }
         }
         Ok(backend)
     }
@@ -460,6 +485,9 @@ impl Renderer {
         self.scaled = Vec::new();
         self.source = None;
         self.panel = None;
+        self.grown = None;
+        self.shrunk = Vec::new();
+        self.shown_since = None;
     }
 }
 
@@ -576,6 +604,36 @@ pub fn run(commands: Receiver<Command>, wake: &Event, status: &Mutex<Status>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_grows_from_72_percent_and_stops_at_full_size() {
+        assert_eq!(growth(Duration::ZERO, 0), 1.0);
+        assert!((growth(Duration::ZERO, 180) - 0.72).abs() < 1e-6);
+        assert!(growth(Duration::from_millis(90), 180) > 0.9, "eases out");
+        assert_eq!(growth(Duration::from_secs(1), 180), 1.0);
+    }
+
+    /// Shows the real magnifier for a moment, so it is opt-in: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_frames_grow_in_and_take_the_cleanup() {
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let config = Config { cleanup_radius: 6, cleanup_preview: true, animation_ms: 200, ..Config::default() };
+        let mut renderer = Renderer::default();
+        renderer.frame(&config).expect("first frame");
+        pump_messages();
+        let full = renderer.panel.as_ref().map(|p| p.side).expect("panel");
+        let first = renderer.grown.as_ref().map(|p| p.side).expect("starts small");
+        assert!(first < full * 3 / 4 + 2, "{first} of {full}");
+        std::thread::sleep(Duration::from_millis(250));
+        renderer.frame(&config).expect("later frame");
+        pump_messages();
+        assert!(renderer.grown.is_none(), "full size after the animation");
+        // The preview circle is in the captured picture.
+        assert!(renderer.captured.chunks_exact(3).any(|p| p == [255, 70, 210]));
+        renderer.hide();
+        assert!(renderer.shown_since.is_none(), "the next activation grows again");
+    }
 
     /// Shows a window briefly, so it is opt-in: `cargo test -- --ignored`.
     #[test]

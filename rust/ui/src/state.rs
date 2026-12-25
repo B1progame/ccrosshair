@@ -1,5 +1,6 @@
 use crate::ipc;
 use cc_core::api::{Prefs, Snapshot};
+use cc_core::creator::Drawing;
 use cc_core::Definition;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -28,6 +29,10 @@ pub struct Ui {
     pub library: RwSignal<Vec<Definition>>,
     pub toast: RwSignal<Option<Toast>>,
     pub palette: RwSignal<bool>,
+    /// The creator board, kept while another page is open.
+    pub kept_drawing: StoredValue<Option<Drawing>>,
+    /// A drawing the creator should put on its board.
+    pub open_request: RwSignal<Option<Drawing>>,
 }
 
 impl Ui {
@@ -38,6 +43,8 @@ impl Ui {
             library: RwSignal::new(Vec::new()),
             toast: RwSignal::new(None),
             palette: RwSignal::new(false),
+            kept_drawing: StoredValue::new(None),
+            open_request: RwSignal::new(None),
         }
     }
 
@@ -142,6 +149,31 @@ impl Ui {
         spawn_local(async move {
             match ipc::call::<String>("save_variant", json!({ "definition": definition })).await {
                 Ok(_) => self.say("Saved to your crosshairs"),
+                Err(e) => self.error(e),
+            }
+        });
+    }
+
+    /// Opens a saved drawing in the creator.
+    pub fn open_drawing(self, id: String) {
+        spawn_local(async move {
+            match ipc::call::<Drawing>("load_drawing", json!({ "id": id })).await {
+                Ok(drawing) => {
+                    self.open_request.set(Some(drawing));
+                    self.page.set(Page::Create);
+                }
+                Err(e) => self.error(e),
+            }
+        });
+    }
+
+    pub fn save_drawing(self, drawing: Drawing, saved: impl FnOnce(String) + 'static) {
+        spawn_local(async move {
+            match ipc::call::<String>("save_drawing", json!({ "drawing": drawing })).await {
+                Ok(id) => {
+                    saved(id);
+                    self.say("Saved to your crosshairs");
+                }
                 Err(e) => self.error(e),
             }
         });

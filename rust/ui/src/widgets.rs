@@ -71,6 +71,8 @@ pub fn Icon(name: &'static str) -> impl IntoView {
         "trash" => "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
         "export" => "M12 15V4M8 8l4-4 4 4M5 14v6h14v-6",
         "import" => "M12 4v11M8 11l4 4 4-4M5 14v6h14v-6",
+        "eye" => "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 110 6 3 3 0 010-6z",
+        "eye-off" => "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM4 4l16 16",
         _ => "",
     };
     view! {

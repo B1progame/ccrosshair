@@ -1,7 +1,7 @@
 //! The crosshair itself: a click-through window drawn by a per-system backend. It redraws only when
 //! something changes and reacts to events (mouse, hotkeys, foreground window) where the system allows.
 
-use cc_core::{raster, settings::AdsMode, Style};
+use cc_core::{contrast, raster, settings::AdsMode, Style};
 use std::sync::{Arc, Mutex};
 
 /// What should currently be on screen.
@@ -14,12 +14,27 @@ pub struct Scene {
     /// `None` hides the crosshair while aiming.
     pub ads_style: Option<Style>,
     pub offset: (i32, i32),
+    /// Offsets of single screens, used instead of `offset`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub monitor_offsets: std::collections::BTreeMap<String, (i32, i32)>,
+    /// Show only while the window in front fills its screen.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fullscreen_only: bool,
+    /// Watch the background and turn a light crosshair gray over a bright one.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub gray_on_bright: bool,
+    /// A game profile is in front, which shows the crosshair even in a window (as in 1.x).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub game_in_front: bool,
     pub hotkeys: [String; 4],
     /// Spread percentage and milliseconds for the left-button fire pulse.
     pub pulse: Option<(i32, u32)>,
     /// Activation key of the magnifier and whether it toggles. `None` means the keyboard is not watched.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub zoom_key: Option<(String, bool)>,
+    /// Zoom in, out and reset keys; they work while the magnifier is switched on.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub zoom_adjust: [String; 3],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,6 +48,8 @@ pub enum Event {
     HotkeyTaken,
     ZoomOn,
     ZoomOff,
+    /// Magnify more (1), less (-1) or return to 200% (0).
+    ZoomStep(i8),
     /// Foreground window changed; carries its executable name in lower case.
     Foreground,
     /// The overlay cannot run here; carries the reason.
@@ -69,6 +86,45 @@ impl Overlay {
         let overlay = Self { scene: Arc::default(), handle: Default::default() };
         backend::start(overlay.clone(), handler);
         overlay
+    }
+}
+
+/// Whether a window counts as full screen: it matches its monitor or covers 98% of it (as in 1.x).
+/// Rectangles are left, top, right, bottom.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn covers_monitor(window: [i32; 4], monitor: [i32; 4]) -> bool {
+    let size = |r: [i32; 4]| (r[2] - r[0], r[3] - r[1]);
+    let ((w, h), (mw, mh)) = (size(window), size(monitor));
+    if w < 320 || h < 200 || mw <= 0 || mh <= 0 {
+        return false;
+    }
+    let edges = window.iter().zip(monitor).all(|(a, b)| (a - b).abs() <= 2);
+    edges || (w >= mw * 98 / 100 && h >= mh * 98 / 100)
+}
+
+/// Full screen as seen over time, so a passing window does not make the crosshair flicker:
+/// two sightings in a row switch it on, three switch it off.
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Steady {
+    pub on: bool,
+    against: u8,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Steady {
+    pub fn starting(on: bool) -> Self {
+        Self { on, against: 0 }
+    }
+
+    /// True when the answer changed.
+    pub fn sample(&mut self, seen: bool) -> bool {
+        self.against = if seen == self.on { 0 } else { self.against + 1 };
+        let flip = self.against >= if seen { 2 } else { 3 };
+        if flip {
+            *self = Self::starting(seen);
+        }
+        flip
     }
 }
 
@@ -109,13 +165,21 @@ fn pulsed(style: &Style, percent: i32) -> Style {
     }
 }
 
-/// Size and premultiplied BGRA pixels of what should be on screen, if anything.
-fn frame(scene: &Scene, aiming: bool, pulsing: bool, ms: u64) -> Option<(u32, Vec<u8>)> {
+/// The crosshair that should be on screen, if any.
+fn shown(scene: &Scene, aiming: bool) -> Option<&Style> {
     if !scene.visible {
         return None;
     }
-    let style = if scene.ads_on && aiming { scene.ads_style.as_ref()? } else { &scene.style };
+    if scene.ads_on && aiming { scene.ads_style.as_ref() } else { Some(&scene.style) }
+}
+
+/// Size and premultiplied BGRA pixels of what should be on screen, if anything. `bright` says the
+/// background behind it is bright.
+fn frame(scene: &Scene, aiming: bool, pulsing: bool, ms: u64, bright: bool) -> Option<(u32, Vec<u8>)> {
+    let style = shown(scene, aiming)?;
+    let gray = bright && scene.gray_on_bright && contrast::can_get_lost(style);
     let style = style.frame_at(ms);
+    let style = if gray { contrast::grayed(&style) } else { style };
     match scene.pulse {
         Some((percent, _)) if pulsing => Some(raster::render_bgra(&pulsed(&style, percent))),
         _ => Some(raster::render_bgra(&style)),
@@ -159,9 +223,18 @@ mod backend {
         registered: [String; 4],
         keyboard: bool,
         zoom_held: bool,
+        adjust_held: [bool; 3],
         zooming: bool,
         born: std::time::Instant,
         animating: bool,
+        /// The full-screen check runs only while "only in full screen" is on.
+        watching: bool,
+        fullscreen: Steady,
+        /// The background is sampled only while a crosshair that could get lost is visible.
+        sampling: bool,
+        ground: contrast::BrightGround,
+        /// Side of the crosshair window last shown.
+        size: i32,
     }
 
     thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -224,9 +297,15 @@ mod backend {
                     registered: Default::default(),
                     keyboard: false,
                     zoom_held: false,
+                    adjust_held: [false; 3],
                     zooming: false,
                     born: std::time::Instant::now(),
                     animating: false,
+                    watching: false,
+                    fullscreen: Steady::default(),
+                    sampling: false,
+                    ground: Default::default(),
+                    size: 0,
                 })
             });
             overlay.handle.store(hwnd as isize, Ordering::Release);
@@ -270,16 +349,41 @@ mod backend {
         _: u32,
     ) {
         let exe = process_name(hwnd);
+        let full = fills_screen(hwnd);
         STATE.with(|s| {
             if let Some(state) = s.borrow_mut().as_mut() {
                 // A latched toggle must not survive Alt-Tab.
                 state.right_down = false;
                 state.latched = false;
                 state.aiming = false;
+                state.fullscreen = Steady::starting(full);
                 (state.handler)(Event::Foreground, &exe);
             }
         });
         redraw();
+    }
+
+    /// Whether this window fills its monitor. The desktop itself does not count.
+    unsafe fn fills_screen(hwnd: HWND) -> bool {
+        if hwnd.is_null() || hwnd == GetShellWindow() || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return false;
+        }
+        let mut class = [0u16; 32];
+        let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        if ["WorkerW", "Progman"].contains(&String::from_utf16_lossy(&class[..len]).as_str()) {
+            return false;
+        }
+        let mut window: RECT = zeroed();
+        if GetWindowRect(hwnd, &mut window) == 0 {
+            return false;
+        }
+        let mut info: MONITORINFO = zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+            return false;
+        }
+        let sides = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        covers_monitor(sides(window), sides(info.rcMonitor))
     }
 
     unsafe fn process_name(hwnd: HWND) -> String {
@@ -310,6 +414,26 @@ mod backend {
             }
             WM_TIMER if wp == 2 => {
                 redraw();
+                0
+            }
+            WM_TIMER if wp == 3 => {
+                let full = fills_screen(GetForegroundWindow());
+                let changed = STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|state| state.fullscreen.sample(full)));
+                if changed {
+                    redraw();
+                }
+                0
+            }
+            WM_TIMER if wp == 4 => {
+                let changed = STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let Some(state) = s.as_mut() else { return false };
+                    let scene = state.overlay.scene.lock().unwrap().clone();
+                    background(&scene, state.size).is_some_and(|light| state.ground.sample(light))
+                });
+                if changed {
+                    redraw();
+                }
                 0
             }
             WM_TIMER => {
@@ -419,16 +543,36 @@ mod backend {
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             let Some(state) = s.as_mut() else { return };
-            let Some((text, toggle)) = state.overlay.scene.lock().unwrap().zoom_key.clone() else { return };
+            let (zoom_key, adjust) = {
+                let scene = state.overlay.scene.lock().unwrap();
+                (scene.zoom_key.clone(), scene.zoom_adjust.clone())
+            };
+            let Some((text, toggle)) = zoom_key else { return };
+            {
+                let scene = state.overlay.scene.lock().unwrap();
+                if scene.fullscreen_only && !scene.game_in_front && !state.fullscreen.on {
+                    return;
+                }
+            }
+            let held = |v: u16| GetAsyncKeyState(v as i32) < 0;
+            let mods_ok = |mods: u32| {
+                [(1, VK_MENU), (2, VK_CONTROL), (4, VK_SHIFT)].iter().all(|&(bit, v)| mods & bit == 0 || held(v))
+            };
+            for (i, direction) in [1i8, -1, 0].into_iter().enumerate() {
+                let Some((mods, key)) = parse_hotkey(&adjust[i]) else { continue };
+                if vk == key {
+                    let pressed = down && !state.adjust_held[i] && mods_ok(mods);
+                    state.adjust_held[i] = down;
+                    if pressed {
+                        (state.handler)(Event::ZoomStep(direction), "");
+                    }
+                }
+            }
             let Some((mods, key)) = parse_hotkey(&text) else { return };
             if vk != key {
                 return;
             }
-            let held = |v: u16| GetAsyncKeyState(v as i32) < 0;
-            let mods_ok = [(1, VK_MENU), (2, VK_CONTROL), (4, VK_SHIFT)]
-                .iter()
-                .all(|&(bit, v)| mods & bit == 0 || held(v));
-            let pressed = down && !state.zoom_held && mods_ok;
+            let pressed = down && !state.zoom_held && mods_ok(mods);
             state.zoom_held = down;
             let zooming = if toggle {
                 state.zooming ^ pressed
@@ -484,14 +628,19 @@ mod backend {
         });
     }
 
-    /// Centres on the monitor the foreground window is on, else the primary one.
-    unsafe fn target_center() -> POINT {
+    /// Centre of the monitor the foreground window is on (else the primary one), plus its offset.
+    unsafe fn target_center(scene: &Scene) -> POINT {
         let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
         let mut info: MONITORINFO = zeroed();
         info.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(monitor, &mut info);
         let r = info.rcMonitor;
-        POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }
+        let own = (!scene.monitor_offsets.is_empty())
+            .then(|| crate::platform::monitors().iter().position(|m| m.0 == monitor as isize))
+            .flatten()
+            .and_then(|i| scene.monitor_offsets.get(&format!("screen:{i}")));
+        let (x, y) = own.copied().unwrap_or(scene.offset);
+        POINT { x: (r.left + r.right) / 2 + x, y: (r.top + r.bottom) / 2 + y }
     }
 
     fn redraw() {
@@ -499,10 +648,44 @@ mod backend {
             let Ok(mut s) = s.try_borrow_mut() else { return };
             let Some(state) = s.as_mut() else { return };
             let scene = state.overlay.scene.lock().unwrap().clone();
+            let watch = scene.fullscreen_only;
+            if watch != state.watching {
+                state.watching = watch;
+                unsafe {
+                    if watch {
+                        state.fullscreen = Steady::starting(fills_screen(GetForegroundWindow()));
+                        SetTimer(state.hwnd, 3, 500, None);
+                    } else {
+                        KillTimer(state.hwnd, 3);
+                    }
+                }
+            }
+            let mut scene = scene;
+            let allowed = !watch || scene.game_in_front || state.fullscreen.on;
+            scene.visible &= allowed;
+            // Fullscreen-only mode hides the crosshair, so a running zoom ends with it.
+            if !allowed && state.zooming {
+                state.zooming = false;
+                (state.handler)(Event::ZoomOff, "");
+            }
             // The frame timer runs only while something animated is visible.
-            let shown = if scene.ads_on && state.aiming { scene.ads_style.as_ref() } else { Some(&scene.style) };
-            let animate = scene.visible && shown.is_some_and(|s| !s.animation.is_none());
+            let current = shown(&scene, state.aiming);
+            let animate = current.is_some_and(|s| !s.animation.is_none());
+            let sample = scene.gray_on_bright && current.is_some_and(contrast::can_get_lost);
             unsafe {
+                if sample != state.sampling {
+                    state.sampling = sample;
+                    if sample {
+                        // Look once right away, so it does not appear in the wrong color.
+                        let side = current.map_or(0, |s| s.canvas_size() as i32);
+                        if let Some(light) = background(&scene, side) {
+                            state.ground.sample(light);
+                        }
+                        SetTimer(state.hwnd, 4, 200, None);
+                    } else {
+                        KillTimer(state.hwnd, 4);
+                    }
+                }
                 if animate != state.animating {
                     state.animating = animate;
                     if animate {
@@ -511,8 +694,12 @@ mod backend {
                         KillTimer(state.hwnd, 2);
                     }
                 }
-                match frame(&scene, state.aiming, state.pulsing, state.born.elapsed().as_millis() as u64) {
-                    Some((size, pixels)) => present(state.hwnd, size as i32, &pixels, scene.offset),
+                let ms = state.born.elapsed().as_millis() as u64;
+                match frame(&scene, state.aiming, state.pulsing, ms, state.ground.on) {
+                    Some((size, pixels)) => {
+                        state.size = size as i32;
+                        present(state.hwnd, size as i32, &pixels, &scene);
+                    }
                     None => {
                         ShowWindow(state.hwnd, SW_HIDE);
                     }
@@ -521,7 +708,54 @@ mod backend {
         });
     }
 
-    unsafe fn present(hwnd: HWND, size: i32, pixels: &[u8], offset: (i32, i32)) {
+    /// How light the screen is right around a crosshair window of this size. It looks only
+    /// outside the window, so the crosshair never measures itself.
+    unsafe fn background(scene: &Scene, size: i32) -> Option<u8> {
+        const PATCH: i32 = 4;
+        const APART: i32 = 3;
+        let half = size / 2 + 1 + APART;
+        let side = (half + PATCH) * 2;
+        let center = target_center(scene);
+        let screen = GetDC(null_mut());
+        let memory = CreateCompatibleDC(screen);
+        let mut bmi: BITMAPINFO = zeroed();
+        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = side;
+        bmi.bmiHeader.biHeight = -side;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        let mut bits = null_mut();
+        let bitmap = CreateDIBSection(memory, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        let mut light = None;
+        if !bitmap.is_null() {
+            let old = SelectObject(memory, bitmap);
+            let corner = (center.x - side / 2, center.y - side / 2);
+            if BitBlt(memory, 0, 0, side, side, screen, corner.0, corner.1, SRCCOPY) != 0 {
+                GdiFlush();
+                let pixels = std::slice::from_raw_parts(bits as *const u8, (side * side * 4) as usize);
+                // Left, right, above and below.
+                let middle = (side - PATCH) / 2;
+                let far = side - PATCH;
+                let mut values = Vec::with_capacity((4 * PATCH * PATCH) as usize);
+                for (x, y) in [(0, middle), (far, middle), (middle, 0), (middle, far)] {
+                    for row in y..y + PATCH {
+                        for column in x..x + PATCH {
+                            let at = ((row * side + column) * 4) as usize;
+                            values.push(contrast::luma(pixels[at + 2], pixels[at + 1], pixels[at]));
+                        }
+                    }
+                }
+                light = contrast::median(&mut values);
+            }
+            SelectObject(memory, old);
+            DeleteObject(bitmap);
+        }
+        DeleteDC(memory);
+        ReleaseDC(null_mut(), screen);
+        light
+    }
+
+    unsafe fn present(hwnd: HWND, size: i32, pixels: &[u8], scene: &Scene) {
         let screen = GetDC(null_mut());
         let memory = CreateCompatibleDC(screen);
         let mut bmi: BITMAPINFO = zeroed();
@@ -535,8 +769,8 @@ mod backend {
         if !bitmap.is_null() {
             std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
             let old = SelectObject(memory, bitmap);
-            let center = target_center();
-            let position = POINT { x: center.x - size / 2 + offset.0, y: center.y - size / 2 + offset.1 };
+            let center = target_center(scene);
+            let position = POINT { x: center.x - size / 2, y: center.y - size / 2 };
             let extent = SIZE { cx: size, cy: size };
             let source = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {
@@ -570,6 +804,26 @@ mod tests {
     }
 
     #[test]
+    fn full_screen_means_covering_the_monitor() {
+        let monitor = [0, 0, 1920, 1080];
+        assert!(covers_monitor(monitor, monitor));
+        assert!(covers_monitor([-8, -8, 1928, 1088], monitor));
+        assert!(!covers_monitor([-8, -8, 1928, 1040], monitor), "maximized above the taskbar");
+        assert!(!covers_monitor([0, 0, 300, 100], [0, 0, 300, 100]), "too small to be a game");
+    }
+
+    #[test]
+    fn full_screen_has_to_last_before_it_counts() {
+        let mut steady = Steady::default();
+        assert!(!steady.sample(true));
+        assert!(steady.sample(true) && steady.on);
+        assert!(!steady.sample(false) && !steady.sample(false));
+        assert!(!steady.sample(true), "a gap starts the count again");
+        assert!(!steady.sample(false) && !steady.sample(false));
+        assert!(steady.sample(false) && !steady.on);
+    }
+
+    #[test]
     fn parses_stored_hotkeys() {
         assert_eq!(parse_hotkey("CTRL+ALT+UP"), Some((3, 0x26)));
         assert_eq!(parse_hotkey("ctrl+shift+f5"), Some((6, 0x74)));
@@ -584,13 +838,26 @@ mod tests {
     }
 
     #[test]
+    fn a_bright_background_grays_a_light_crosshair_when_wanted() {
+        let mut scene = Scene { visible: true, gray_on_bright: true, ..Scene::default() };
+        let plain = frame(&scene, false, false, 0, false).unwrap().1;
+        let bright = frame(&scene, false, false, 0, true).unwrap().1;
+        assert_ne!(plain, bright);
+        scene.gray_on_bright = false;
+        assert_eq!(frame(&scene, false, false, 0, true).unwrap().1, plain);
+        scene.gray_on_bright = true;
+        scene.style.color_rgba = [255, 0, 0, 255];
+        assert_eq!(frame(&scene, false, false, 0, true), frame(&scene, false, false, 0, false));
+    }
+
+    #[test]
     fn aiming_hides_or_swaps_only_when_enabled() {
         let mut scene = Scene { visible: true, ads_on: true, ..Scene::default() };
-        assert!(frame(&scene, false, false, 0).is_some());
-        assert!(frame(&scene, true, false, 0).is_none());
+        assert!(frame(&scene, false, false, 0, false).is_some());
+        assert!(frame(&scene, true, false, 0, false).is_none());
         scene.ads_style = Some(Style::default());
-        assert!(frame(&scene, true, false, 0).is_some());
+        assert!(frame(&scene, true, false, 0, false).is_some());
         scene.ads_on = false;
-        assert!(frame(&scene, true, false, 0).is_some());
+        assert!(frame(&scene, true, false, 0, false).is_some());
     }
 }

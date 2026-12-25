@@ -207,7 +207,7 @@ fn main() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![info, check_dir, install, uninstall, finish, drag, minimize, close])
         .setup(move |app| {
-            let title = if app.state::<Arc<App>>().args.uninstall { "Remove Crosshair Overlay" } else { "Crosshair Overlay Setup" };
+            let title = if app.state::<Arc<App>>().args.uninstall { "Remove ccrosshair" } else { "ccrosshair Setup" };
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(title)
                 .inner_size(760.0, 520.0)

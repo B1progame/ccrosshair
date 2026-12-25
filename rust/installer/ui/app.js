@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 // Outside Tauri (opened in a browser) a stand-in makes the screens clickable.
 const invoke = window.__TAURI__?.core.invoke ?? (async (command) => {
   if (command === "info") {
-    return { uninstall: location.hash === "#uninstall", upgrade: false, version: "2.0.0", dir: "C:\\Example\\Crosshair Overlay",
+    return { uninstall: location.hash === "#uninstall", upgrade: false, version: "2.0.0", dir: "C:\\Example\\ccrosshair",
       desktop: false, autostart: false, license: "License text", sandbox: true, error: null };
   }
   if (command === "install" || command === "uninstall") {
@@ -102,8 +102,8 @@ async function run(command, args) {
   const removed = command === "uninstall";
   $("doneTitle").textContent = removed ? "Removed" : "Ready to go";
   $("doneText").textContent = removed
-    ? "Crosshair Overlay has been removed. Your settings were kept."
-    : "Crosshair Overlay is installed. You can find it in the Start menu.";
+    ? "ccrosshair has been removed. Your settings were kept."
+    : "ccrosshair is installed. You can find it in the Start menu.";
   $("launchRow").hidden = removed;
   $("finish").textContent = removed ? "Close" : "Finish";
   show("done");
@@ -155,7 +155,7 @@ invoke("info").then((result) => {
   }
   if (info.uninstall) {
     document.body.classList.add("removing");
-    $("brand").textContent = "Remove Crosshair Overlay";
+    $("brand").textContent = "Remove ccrosshair";
     $("retry").hidden = Boolean(info.error);
     if (info.error) return fail(info.error);
     return show("confirm");
