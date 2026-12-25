@@ -16,7 +16,7 @@
   <a href="rust/README.md">Build it yourself</a>
 </p>
 
-> **Version 2** is a full rewrite in Rust. 2.0 is being released; until it shows on the releases page, the download is 1.5.3.
+> **Version 2** is a full rewrite in Rust. [Download 2.0](https://github.com/B1progame/ccrosshair/releases/latest). A few 1.x features come back in 2.1; your saved data for them is kept.
 
 <p align="center">
   <a href="docs/media/promo.mp4"><img src="docs/media/promo.webp" alt="Promo: Crosshair Overlay 2 (click for the video with sound)" width="100%"></a>
