@@ -5,8 +5,8 @@ Set-Location $PSScriptRoot
 # Keep the builder's user name and folders out of the shipped programs.
 $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~ --remap-path-prefix=$(Split-Path $PSScriptRoot)=."
 
-cargo test
 Push-Location ui; trunk build --release; Pop-Location
+cargo test
 cargo build --release
 Push-Location installer; cargo test --release; cargo build --release; Pop-Location
 
