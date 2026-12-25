@@ -25,11 +25,11 @@ modules:
       append-path: /usr/lib/sdk/rust-stable/bin
       env:
         CARGO_HOME: /run/build/crosshair-overlay/cargo
+        # The license is installed below; drop the deb/AppImage resource that points outside the sources.
+        TAURI_CONFIG: '{"bundle":{"resources":null}}'
       build-args:
         - --share=network
     build-commands:
-      # The Linux bundle config points two folders above app/, as in the repository.
-      - cp LICENSE ../LICENSE
       - cargo build --release --locked -p crosshair-overlay
       - install -Dm755 target/release/CrosshairOverlay /app/bin/CrosshairOverlay
       - install -Dm644 packaging/linux/$FLATPAK_ID.desktop /app/share/applications/$FLATPAK_ID.desktop
