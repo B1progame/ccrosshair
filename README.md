@@ -16,7 +16,7 @@
   <a href="rust/README.md">Build it yourself</a>
 </p>
 
-> **Version 2** is a full rewrite in Rust. A few 1.x features are [not back yet](rust/README.md#still-missing-compared-with-153); your saved data for them is kept.
+> **Version 2** is a full rewrite in Rust. 2.0 is being released; until it shows on the releases page, the download is 1.5.3.
 
 <p align="center">
   <a href="docs/media/promo.mp4"><img src="docs/media/promo.webp" alt="Promo: Crosshair Overlay 2 (click for the video with sound)" width="100%"></a>
@@ -68,6 +68,15 @@ Experimental, and not released yet. Both are built from source or by the manual 
 | Zoom and in-app update | yes | no | no | no |
 
 The Flatpak also has no start at login, game scan or per-game switching.
+
+## Coming in 2.1
+
+The last 1.x features that are not back yet. Your saved data for them is kept in the meantime.
+
+- Per-game loadout editing, custom collections and tags, duplicate finder, compare view
+- Creator layers and reopening a saved drawing
+- Zoom: game-crosshair cleanup mask, activation animation, in, out and reset hotkeys
+- Per-monitor offsets, fullscreen-only mode, settings backup preview
 
 ## Install
 
