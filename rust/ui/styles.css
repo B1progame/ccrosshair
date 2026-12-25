@@ -325,3 +325,10 @@ option { background: var(--surface); color: var(--text); }
 @keyframes cc-spin { to { transform: rotate(360deg); } }
 @keyframes cc-rainbow { to { filter: hue-rotate(360deg); } }
 :root.still .art g { animation: none !important; }
+
+.dialog.license { width: min(680px, 92vw); }
+.dialog.license pre { max-height: 56vh; overflow: auto; white-space: pre-wrap; font: inherit; font-size: 13px; line-height: 1.55; margin: 0 0 14px; }
+.line .status { color: var(--muted, #98a6a0); }
+.only { display: contents; }
+.only.off, .line.off { display: none; }
+.rail button.off { display: none; }

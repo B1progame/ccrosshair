@@ -1,8 +1,7 @@
-//! The crosshair itself: a click-through layered window with its own message loop. It redraws only
-//! when something changes and reacts to events (mouse, hotkeys, foreground window) instead of polling.
+//! The crosshair itself: a click-through window drawn by a per-system backend. It redraws only when
+//! something changes and reacts to events (mouse, hotkeys, foreground window) where the system allows.
 
 use cc_core::{raster, settings::AdsMode, Style};
-use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// What should currently be on screen.
@@ -19,10 +18,12 @@ pub struct Scene {
     /// Spread percentage and milliseconds for the left-button fire pulse.
     pub pulse: Option<(i32, u32)>,
     /// Activation key of the magnifier and whether it toggles. `None` means the keyboard is not watched.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub zoom_key: Option<(String, bool)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum Event {
     ToggleOverlay,
     NextStyle,
@@ -34,6 +35,9 @@ pub enum Event {
     ZoomOff,
     /// Foreground window changed; carries its executable name in lower case.
     Foreground,
+    /// The overlay cannot run here; carries the reason.
+    #[cfg_attr(windows, allow(dead_code))]
+    Unavailable,
 }
 
 pub type Handler = Box<dyn Fn(Event, &str) + Send>;
@@ -52,22 +56,18 @@ pub fn next_ads(mode: AdsMode, down: bool, was_down: bool, latched: bool) -> (bo
 #[derive(Clone)]
 pub struct Overlay {
     scene: Arc<Mutex<Scene>>,
-    hwnd: Arc<AtomicIsize>,
+    handle: backend::Handle,
 }
 
 impl Overlay {
     pub fn set(&self, scene: Scene) {
         *self.scene.lock().unwrap() = scene;
-        win::poke(self.hwnd.load(Ordering::Acquire));
+        backend::poke(&self.handle);
     }
 
     pub fn start(handler: Handler) -> Self {
-        let overlay = Self { scene: Arc::default(), hwnd: Arc::new(AtomicIsize::new(0)) };
-        let shared = overlay.clone();
-        std::thread::Builder::new()
-            .name("overlay".into())
-            .spawn(move || win::run(shared, handler))
-            .expect("overlay thread");
+        let overlay = Self { scene: Arc::default(), handle: Default::default() };
+        backend::start(overlay.clone(), handler);
         overlay
     }
 }
@@ -109,6 +109,7 @@ fn pulsed(style: &Style, percent: i32) -> Style {
     }
 }
 
+/// Size and premultiplied BGRA pixels of what should be on screen, if anything.
 fn frame(scene: &Scene, aiming: bool, pulsing: bool, ms: u64) -> Option<(u32, Vec<u8>)> {
     if !scene.visible {
         return None;
@@ -121,12 +122,21 @@ fn frame(scene: &Scene, aiming: bool, pulsing: bool, ms: u64) -> Option<(u32, Ve
     }
 }
 
+#[cfg(target_os = "linux")]
+#[path = "overlay_x11.rs"]
+mod backend;
+
+#[cfg(target_os = "macos")]
+#[path = "overlay_mac.rs"]
+mod backend;
+
 #[cfg(windows)]
-mod win {
+mod backend {
     use super::*;
     use std::cell::RefCell;
     use std::mem::{size_of, zeroed};
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -156,7 +166,17 @@ mod win {
 
     thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
 
-    pub fn poke(hwnd: isize) {
+    pub type Handle = Arc<AtomicIsize>;
+
+    pub fn start(overlay: Overlay, handler: Handler) {
+        std::thread::Builder::new()
+            .name("overlay".into())
+            .spawn(move || run(overlay, handler))
+            .expect("overlay thread");
+    }
+
+    pub fn poke(handle: &Handle) {
+        let hwnd = handle.load(Ordering::Acquire);
         if hwnd != 0 {
             unsafe { PostMessageW(hwnd as HWND, WM_REDRAW, 0, 0) };
         }
@@ -166,7 +186,7 @@ mod win {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
-    pub fn run(overlay: Overlay, handler: Handler) {
+    fn run(overlay: Overlay, handler: Handler) {
         unsafe {
             let instance = GetModuleHandleW(null());
             let class = wide("CrosshairOverlayWindow");
@@ -209,7 +229,7 @@ mod win {
                     animating: false,
                 })
             });
-            overlay.hwnd.store(hwnd as isize, Ordering::Release);
+            overlay.handle.store(hwnd as isize, Ordering::Release);
 
             // Raw input only observes the mouse; the click still reaches the game untouched.
             let mouse = RAWINPUTDEVICE {
@@ -534,12 +554,6 @@ mod win {
         DeleteDC(memory);
         ReleaseDC(null_mut(), screen);
     }
-}
-
-#[cfg(not(windows))]
-mod win {
-    pub fn poke(_: isize) {}
-    pub fn run(_: super::Overlay, _: super::Handler) {}
 }
 
 #[cfg(test)]

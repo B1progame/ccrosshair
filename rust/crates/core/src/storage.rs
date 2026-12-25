@@ -1,4 +1,4 @@
-//! `%APPDATA%\CrosshairOverlay`: settings, the crosshair library, import and export.
+//! The data folder (`%APPDATA%\CrosshairOverlay` on Windows): settings, the crosshair library, import and export.
 
 use crate::settings::Settings;
 use crate::style::{Definition, Shape, Style};
@@ -13,8 +13,26 @@ const XHAIR: &str = "crosshair-overlay-xhair-v1";
 const XPACK: &str = "crosshair-overlay-xpack-v1";
 
 pub fn app_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("CrosshairOverlay")
+    data_base().unwrap_or_else(std::env::temp_dir).join("CrosshairOverlay")
+}
+
+#[cfg(windows)]
+fn data_base() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
+}
+
+#[cfg(target_os = "macos")]
+fn data_base() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+}
+
+/// The XDG data folder. Inside Flatpak this already points into the app's own sandbox folder.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn data_base() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
 }
 
 pub fn slug(value: &str) -> String {

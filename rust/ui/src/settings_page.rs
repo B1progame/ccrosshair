@@ -47,7 +47,8 @@ pub fn SettingsPage() -> impl IntoView {
 
     view! {
         <section class="page settings">
-            <div class="group">
+            <div class="only" class:off=move || !ui.snapshot.get().platform.mouse>
+                <div class="group">
                 <h2>"Aiming with the right mouse button"</h2>
                 <p>"Works in any window. The click still reaches your game."</p>
                 <div class="line">
@@ -81,6 +82,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </label>
                     </Show>
                 </div></div>
+            </div>
             </div>
 
             <div class="group">
@@ -139,17 +141,19 @@ pub fn SettingsPage() -> impl IntoView {
                 </div></div>
             </div>
 
-            <div class="group">
+            <div class="only" class:off=move || !ui.snapshot.get().platform.hotkeys>
+                <div class="group">
                 <h2>"Hotkeys"</h2>
                 <p>"Press a button, then the keys you want. Escape cancels."</p>
                 {["Show or hide", "Next crosshair", "Previous crosshair", "Next favorite"].into_iter().enumerate()
                     .map(|(i, label)| view! { <Hotkey index=i label/> }).collect_view()}
             </div>
+            </div>
 
             <div class="group">
                 <h2>"Startup and files"</h2>
-                <div class="line">
-                    <span>"Start with Windows, in the tray"</span>
+                <div class="line" class:off=move || !ui.snapshot.get().platform.startup>
+                    <span>{move || if ui.snapshot.get().platform.os == "windows" { "Start with Windows, in the tray" } else { "Start at login, in the tray" }}</span>
                     <Switch label="Start with Windows" checked=Signal::derive(move || settings().run_on_startup_tray)
                         on_change=move |v| ui.prefs(Prefs { startup: Some(v), ..Prefs::default() })/>
                 </div>
@@ -164,7 +168,8 @@ pub fn SettingsPage() -> impl IntoView {
                     <button class="ghost danger" on:click=move |_| confirm.set(true)>"Reset"</button>
                 </div>
             </div>
-            <Updates/>
+            <Show when=move || ui.snapshot.get().platform.update><Updates/></Show>
+            <About/>
             <p class="hint">"Some games and tournaments forbid overlays. Check the rules before you use one. Borderless mode works best."</p>
 
             <Show when=move || confirm.get()>
@@ -326,5 +331,40 @@ fn Updates() -> impl IntoView {
                     on_change=move |v| ui.prefs(Prefs { auto_update: Some(v), ..Prefs::default() })/>
             </div>
         </div>
+    }
+}
+
+const LICENSE: &str = include_str!("../../../LICENSE");
+
+#[component]
+fn About() -> impl IntoView {
+    let license = RwSignal::new(false);
+    view! {
+        <div class="group">
+            <h2>"About"</h2>
+            <div class="line">
+                <span>"Crosshair Overlay"</span>
+                <span class="status">{concat!("Version ", env!("CARGO_PKG_VERSION"))}</span>
+            </div>
+            <div class="line">
+                <span>"Made by B1progame, also known as Benji"</span>
+                <span class="status">"github.com/B1progame/ccrosshair"</span>
+            </div>
+            <div class="line">
+                <span>"AI zoom: super-resolution-10 (Apache-2.0), Real-ESRGAN (BSD-3-Clause)"</span>
+                <button class="ghost" on:click=move |_| license.set(true)>"License"</button>
+            </div>
+        </div>
+        <Show when=move || license.get()>
+            <div class="scrim" on:click=move |_| license.set(false)>
+                <div class="dialog license" role="dialog" aria-label="License" on:click=|e| e.stop_propagation()>
+                    <h2>"License"</h2>
+                    <pre tabindex="0">{LICENSE}</pre>
+                    <div class="row">
+                        <button class="primary" on:click=move |_| license.set(false)>"Close"</button>
+                    </div>
+                </div>
+            </div>
+        </Show>
     }
 }

@@ -210,7 +210,7 @@ fn main() {
             let title = if app.state::<Arc<App>>().args.uninstall { "Remove Crosshair Overlay" } else { "Crosshair Overlay Setup" };
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(title)
-                .inner_size(720.0, 480.0)
+                .inner_size(760.0, 520.0)
                 .resizable(false)
                 .maximizable(false)
                 .decorations(false)

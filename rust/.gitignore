@@ -6,3 +6,4 @@ dist/
 installer/target/
 crates/*/target/
 installer/gen/
+packaging/linux/shared-modules/

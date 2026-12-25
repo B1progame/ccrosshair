@@ -8,8 +8,8 @@ use leptos::task::spawn_local;
 use serde_json::json;
 
 const MODES: &[&str] = &["Hold", "Toggle"];
-const QUALITY: &[&str] = &["Fast", "Balanced", "AI 3x"];
-const QUALITY_KEYS: [&str; 3] = ["fast", "balanced", "quality"];
+const QUALITY: &[&str] = &["Fast", "Balanced", "AI 3x", "AI Max"];
+const QUALITY_KEYS: [&str; 4] = ["fast", "balanced", "quality", "max"];
 
 #[component]
 pub fn ZoomPage() -> impl IntoView {
@@ -41,6 +41,7 @@ pub fn ZoomPage() -> impl IntoView {
     let mode = Signal::derive(move || (zoom().activation_mode == "toggle") as usize);
     let quality = Signal::derive(move || match zoom().runtime_mode.as_str() {
         "quality" | "ai" => 2,
+        "max" => 3,
         "balanced" => 1,
         _ => 0,
     });

@@ -303,15 +303,15 @@ scene(36*B, 42*B, root=>{
   const lg=cv(lens,0,0,716,456);
   const head=headline(root,"ZOOM","Look closer.","Magnifies the middle of the screen.",130,80);
   const bar=el(root,"glass","left:560px;top:850px;width:800px;height:96px;border-radius:48px");
-  const q=["Fast","Balanced","AI 3x"].map((n,i)=>el(bar,"pill",`left:${20+i*256}px;top:19px;width:244px;font-size:28px`,n));
-  const note=el(root,"abs center mono","top:975px;font-size:24px;color:#c4d0cb","AI 3x upscaling: experimental, runs locally");
+  const q=["Fast","Balanced","AI 3x","AI Max"].map((n,i)=>el(bar,"pill",`left:${16+i*192}px;top:19px;width:184px;font-size:28px`,n));
+  const note=el(root,"abs center mono","top:975px;font-size:24px;color:#c4d0cb","AI Max: Real-ESRGAN upscaling, on your own graphics card");
   return u=>{ head(u); const on=17.813-36*B, z=spring(u-on,13,.7), drift=Math.sin(u*.9)*5;
     world.clearAll(); paint(world,1920,1080,1.0+u*.012,drift);
     const cx=960, cy=540;
     if(u<on) drawX(world,mk({}),cx,cy,3);
     lens.style.opacity=clamp((u-on)*10); tx(lens,0,0,lerp(.35,1,z));
     lg.clearAll(); paint(lg,716,456,3*(1+u*.012),drift); drawX(lg,mk({}),358,228,3.6);
-    const sel=u<B*3?0:u<B*4?1:2; q.forEach((e,i)=>e.classList.toggle("on",i===sel)); rise(bar,u,.3); rise(note,u,B*4);
+    const sel=u<B*2?0:u<B*3?1:u<B*4?2:3; q.forEach((e,i)=>e.classList.toggle("on",i===sel)); rise(bar,u,.3); rise(note,u,B*4);
   };
 });
 
@@ -319,13 +319,14 @@ scene(36*B, 42*B, root=>{
 scene(42*B, 22.5, root=>{
   const g=cv(root,0,0,1920,1080);
   const name=el(root,"abs center display","top:440px;font-size:142px",'Crosshair Overlay <span class="accent">2</span>');
-  const sub=el(root,"abs center muted","top:625px;font-size:36px","Click-through overlay. Written in Rust.");
-  const cta=el(root,"pill on display","left:660px;top:720px;width:600px;height:90px;border-radius:45px;font-size:40px","Version 2 — coming soon");
-  const url=el(root,"abs center mono","top:880px;font-size:34px;letter-spacing:.06em","github.com/B1progame/ccrosshair");
+  const sub=el(root,"abs center muted","top:625px;font-size:36px","Written in Rust. By B1progame (Benji).");
+  const cta=el(root,"pill on display","left:660px;top:720px;width:600px;height:90px;border-radius:45px;font-size:40px","Version 2.0 is out now");
+  const os=el(root,"abs center mono","top:838px;font-size:27px;color:#c4d0cb","Windows 10 and 11  ·  Linux and macOS: experimental");
+  const url=el(root,"abs center mono","top:905px;font-size:34px;letter-spacing:.06em","github.com/B1progame/ccrosshair");
   return u=>{ g.clearAll(); const a=spring(u,15,.55);
     g.save(); g.translate(960,270); const gl=g.createRadialGradient(0,0,0,0,0,240); gl.addColorStop(0,"rgba(103,212,174,.28)"); gl.addColorStop(1,"rgba(103,212,174,0)"); g.fillStyle=gl; g.fillRect(-240,-240,480,480); g.restore();
     drawX(g,mk({shape:"circle_cross",arm_length:12,gap:4+Math.round((1-a)*30),circle_radius:12,thickness:2,center_dot_size:3}),960,270,7.5*lerp(.4,1,a),1,(1-out(u/1.1))*90);
-    rise(name,u,.12,80); rise(sub,u,.4); rise(cta,u,B*2,60); rise(url,u,B*3);
+    rise(name,u,.12,80); rise(sub,u,.4); rise(cta,u,B*2,60); rise(os,u,B*2.5); rise(url,u,B*3);
   };
 });
 

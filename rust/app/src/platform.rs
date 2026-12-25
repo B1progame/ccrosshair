@@ -1,0 +1,160 @@
+//! The few things that differ between operating systems, outside the overlay itself.
+
+use cc_core::api::Platform;
+#[cfg(not(windows))]
+use std::path::Path;
+
+/// What works here. Linux depends on the session, so this is decided at runtime.
+#[cfg(windows)]
+pub fn detect() -> Platform {
+    Platform::default()
+}
+
+#[cfg(target_os = "macos")]
+pub fn detect() -> Platform {
+    Platform {
+        os: "macos".into(),
+        zoom: false,
+        update: false,
+        notes: vec!["Games running in exclusive full screen may cover the crosshair; use windowed or borderless.".into()],
+        ..Platform::default()
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn detect() -> Platform {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let display = set("DISPLAY");
+    let wayland = set("WAYLAND_DISPLAY") || std::env::var_os("XDG_SESSION_TYPE").is_some_and(|v| v == "wayland");
+    let flatpak = Path::new("/.flatpak-info").exists();
+    let mut notes = Vec::new();
+    if !display {
+        notes.push("No X11 or XWayland display was found, so the crosshair cannot be shown.".into());
+    } else if wayland {
+        notes.push(
+            "Wayland: the crosshair works over X11 and Proton games (XWayland). Hotkeys and mouse aiming \
+             only react while such a window has focus, and native Wayland windows may cover the crosshair."
+                .into(),
+        );
+    }
+    Platform {
+        os: "linux".into(),
+        overlay: display,
+        hotkeys: display,
+        mouse: display,
+        zoom: false,
+        update: false,
+        startup: !flatpak,
+        game_scan: !flatpak,
+        game_profiles: display && !flatpak,
+        notes,
+    }
+}
+
+#[cfg(windows)]
+pub fn set_startup(on: bool) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::*;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let name = wide("CCCrosshairOverlay");
+    let code = unsafe {
+        if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let value = wide(&format!("\"{}\" --tray-start", exe.display()));
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                REG_SZ,
+                value.as_ptr().cast(),
+                (value.len() * 2) as u32,
+            )
+        } else {
+            match RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) {
+                2 => 0, // Already absent.
+                code => code,
+            }
+        }
+    };
+    if code == 0 { Ok(()) } else { Err(format!("Windows refused the startup change ({code})")) }
+}
+
+/// Writes or removes the file that starts the app at login.
+#[cfg(not(windows))]
+fn login_file(path: &Path, contents: Option<String>) -> Result<(), String> {
+    let result = match contents {
+        Some(text) => path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(path, text)),
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        },
+    };
+    result.map_err(|e| format!("The startup change failed: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_startup(on: bool) -> Result<(), String> {
+    use std::path::PathBuf;
+    if !detect().startup {
+        return if on { Err("Starting with the system is not available in the Flatpak version.".into()) } else { Ok(()) };
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .ok_or("No home folder")?;
+    let contents = if on {
+        // An AppImage runs from a temporary mount; the image itself is what must be started.
+        let exe = match std::env::var_os("APPIMAGE") {
+            Some(path) => PathBuf::from(path),
+            None => std::env::current_exe().map_err(|e| e.to_string())?,
+        };
+        let mut quoted = String::new();
+        for c in exe.to_string_lossy().chars() {
+            match c {
+                '"' | '`' | '$' => quoted.extend(['\\', '\\', c]),
+                '\\' => quoted.push_str("\\\\\\\\"),
+                '%' => quoted.push_str("%%"),
+                _ => quoted.push(c),
+            }
+        }
+        Some(format!(
+            "[Desktop Entry]\nType=Application\nName=Crosshair Overlay\nExec=\"{quoted}\" --tray-start\nTerminal=false\n"
+        ))
+    } else {
+        None
+    };
+    login_file(&config.join("autostart/io.github.b1progame.CrosshairOverlay.desktop"), contents)
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_startup(on: bool) -> Result<(), String> {
+    let home = std::env::var_os("HOME").ok_or("No home folder")?;
+    let path = Path::new(&home).join("Library/LaunchAgents/io.github.b1progame.ccrosshair.plist");
+    let contents = if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = exe.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        Some(format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\
+             <key>Label</key><string>io.github.b1progame.ccrosshair</string>\n\
+             <key>ProgramArguments</key><array><string>{exe}</string><string>--tray-start</string></array>\n\
+             <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
+        ))
+    } else {
+        None
+    };
+    login_file(&path, contents)
+}
+
+pub fn open_folder(path: &str) -> Result<(), String> {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program).arg(path).spawn().map(drop).map_err(|e| e.to_string())
+}

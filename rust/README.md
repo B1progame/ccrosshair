@@ -1,6 +1,6 @@
 # Crosshair Overlay 2 (Rust)
 
-A rewrite of the app in `../src` and `../frontend`. Not a replacement yet: see "Still missing".
+A rewrite of the app in `../src` and `../frontend`. Released as 2.0. See "Still missing" for what 1.x had that is not back.
 
 ## Build
 
@@ -26,6 +26,7 @@ that, set `CROSSHAIR_DATA_DIR` to an empty folder first. Do not run 1.x and 2 at
 | `crates/zoom` | magnifier and local AI upscaling |
 | `crates/updater` | verified updates from GitHub |
 | `installer` | the setup program |
+| `packaging/linux` | Flatpak manifest and desktop files |
 
 ## Still missing compared with 1.5.3
 

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Crosshair Overlay
+Comment=Crosshair overlay for games
+Exec=CrosshairOverlay
+Icon=io.github.b1progame.CrosshairOverlay
+Terminal=false
+Categories=Utility;
+StartupWMClass=CrosshairOverlay

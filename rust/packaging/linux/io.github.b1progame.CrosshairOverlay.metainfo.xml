@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.b1progame.CrosshairOverlay</id>
+  <name>Crosshair Overlay</name>
+  <summary>Crosshair overlay for games</summary>
+  <!-- Covers this description file only. The program itself is not open source. -->
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary=https://github.com/B1progame/ccrosshair/blob/HEAD/LICENSE</project_license>
+  <developer id="io.github.b1progame">
+    <name>B1progame (Benji)</name>
+  </developer>
+  <description>
+    <p>Shows a click-through crosshair in the middle of the screen, with a library of styles,
+    an editor, global hotkeys and right-button aiming.</p>
+    <p>The overlay is an X11 window. In a Wayland session it works over X11 and Proton games
+    (XWayland); hotkeys and mouse aiming only react while such a window has focus. The zoom
+    magnifier and in-app updates are not available on Linux.</p>
+    <p>Copyright B1progame (Benji), all rights reserved. See the license for the terms of use.</p>
+  </description>
+  <launchable type="desktop-id">io.github.b1progame.CrosshairOverlay.desktop</launchable>
+  <url type="homepage">https://github.com/B1progame/ccrosshair</url>
+  <content_rating type="oars-1.1"/>
+</component>

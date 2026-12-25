@@ -13,7 +13,7 @@ use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::ai::{SuperResolution, OUTPUT_SIDE};
+use crate::ai::{Model, SuperResolution};
 use crate::image::{resize, Filter};
 use crate::{Command, Config, Quality, Status};
 
@@ -330,6 +330,7 @@ struct Renderer {
     /// Loading can take seconds, so it runs aside while Balanced frames are shown.
     loading: Option<JoinHandle<Result<SuperResolution, String>>>,
     model_error: Option<String>,
+    wanted: Option<Model>,
     captured: Vec<u8>,
     enhanced: Vec<u8>,
     scaled: Vec<u8>,
@@ -337,12 +338,21 @@ struct Renderer {
 
 impl Renderer {
     /// Starts loading once and picks up the result when it is ready.
-    fn load_model(&mut self) {
+    fn load_model(&mut self, kind: Model) {
+        if self.model.as_ref().is_some_and(|m| m.kind != kind) {
+            self.model = None;
+        }
+        if self.wanted != Some(kind) {
+            // A different model was picked: forget the old one's error and loader.
+            self.wanted = Some(kind);
+            self.model_error = None;
+            self.loading = None;
+        }
         if self.model.is_some() || self.model_error.is_some() {
             return;
         }
         match self.loading.take() {
-            None => self.loading = Some(std::thread::spawn(SuperResolution::load)),
+            None => self.loading = Some(std::thread::spawn(move || SuperResolution::load(kind))),
             Some(thread) if !thread.is_finished() => self.loading = Some(thread),
             Some(thread) => match thread
                 .join()
@@ -358,8 +368,9 @@ impl Renderer {
 
     /// Captures and shows one frame; returns the backend that produced it.
     fn frame(&mut self, config: &Config) -> Result<&'static str, String> {
-        if config.quality == Quality::Ai {
-            self.load_model();
+        let kind = config.quality.model();
+        if let Some(kind) = kind {
+            self.load_model(kind);
         }
 
         let monitor = foreground_monitor()?;
@@ -388,8 +399,10 @@ impl Renderer {
         let source = capture_side as usize;
         let mut backend = "CPU";
         let mut enhanced = false;
-        if config.quality == Quality::Ai {
+        let mut output_side = 0;
+        if kind.is_some() {
             if let Some(model) = self.model.as_mut() {
+                output_side = model.kind.output_side();
                 match model.enhance(&self.captured, source, &mut self.enhanced) {
                     Ok(()) => {
                         backend = model.backend;
@@ -403,7 +416,7 @@ impl Renderer {
             }
         }
         let (input, input_side, filter) = if enhanced {
-            (&self.enhanced, OUTPUT_SIDE, Filter::Bicubic)
+            (&self.enhanced, output_side, Filter::Bilinear)
         } else if config.quality == Quality::Fast {
             (&self.captured, source, Filter::Nearest)
         } else {
@@ -534,7 +547,7 @@ pub fn run(commands: Receiver<Command>, wake: &Event, status: &Mutex<Status>) {
             let ai_error = renderer
                 .model_error
                 .clone()
-                .filter(|_| config.quality == Quality::Ai);
+                .filter(|_| config.quality.model().is_some());
             match result {
                 Ok(backend) => {
                     update(backend, elapsed.as_secs_f32() * 1000.0, ai_error);

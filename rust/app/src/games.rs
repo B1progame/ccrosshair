@@ -34,12 +34,50 @@ fn exes(dir: &Path, depth: u32, out: &mut Vec<(u64, PathBuf)>) {
             if !["redist", "_commonredist", "directx", "easyanticheat", "battleye"].contains(&name.as_str()) {
                 exes(&entry.path(), depth - 1, out);
             }
-        } else if name.ends_with(".exe")
+        } else if runnable(&entry, &name)
             && !["unins", "crash", "setup", "redist", "report", "helper"].iter().any(|w| name.contains(w))
         {
             out.push((entry.metadata().map(|m| m.len()).unwrap_or(0), entry.path()));
         }
     }
+}
+
+#[cfg(windows)]
+fn runnable(_: &fs::DirEntry, name: &str) -> bool {
+    name.ends_with(".exe")
+}
+
+/// Proton games are still `.exe` files; native ones are files marked as executable.
+#[cfg(not(windows))]
+fn runnable(entry: &fs::DirEntry, name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let native = !name.contains('.') || name.ends_with(".x86_64") || name.ends_with(".x86");
+    name.ends_with(".exe")
+        || (native && entry.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+#[cfg(windows)]
+fn steam_roots() -> Vec<PathBuf> {
+    ["ProgramFiles(x86)", "ProgramFiles"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|p| PathBuf::from(p).join("Steam"))
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn steam_roots() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
+    let places: &[&str] = if cfg!(target_os = "macos") {
+        &["Library/Application Support/Steam"]
+    } else {
+        &[".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"]
+    };
+    // `.steam/steam` is usually a link to the first one.
+    let mut roots: Vec<PathBuf> = places.iter().filter_map(|p| home.join(p).canonicalize().ok()).collect();
+    roots.sort();
+    roots.dedup();
+    roots
 }
 
 /// Every plausible game executable, largest first, so whichever one runs is recognised.
@@ -64,10 +102,7 @@ fn profile(game_id: String, title: String, source: &str, dir: &Path) -> Option<P
 }
 
 fn steam(out: &mut Vec<Profile>) {
-    let roots = ["ProgramFiles(x86)", "ProgramFiles"]
-        .iter()
-        .filter_map(|v| std::env::var_os(v))
-        .map(|p| PathBuf::from(p).join("Steam"));
+    let roots = steam_roots();
     let mut libraries: Vec<PathBuf> = Vec::new();
     for root in roots {
         if let Ok(text) = fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
@@ -99,9 +134,20 @@ fn steam(out: &mut Vec<Profile>) {
     }
 }
 
+#[cfg(windows)]
+fn epic_manifests() -> Option<PathBuf> {
+    std::env::var_os("PROGRAMDATA").map(|data| PathBuf::from(data).join("Epic/EpicGamesLauncher/Data/Manifests"))
+}
+
+/// Epic has a macOS launcher but none for Linux.
+#[cfg(not(windows))]
+fn epic_manifests() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|_| cfg!(target_os = "macos"))?;
+    Some(PathBuf::from(home).join("Library/Application Support/Epic/EpicGamesLauncher/Data/Manifests"))
+}
+
 fn epic(out: &mut Vec<Profile>) {
-    let Some(data) = std::env::var_os("PROGRAMDATA") else { return };
-    let dir = PathBuf::from(data).join("Epic/EpicGamesLauncher/Data/Manifests");
+    let Some(dir) = epic_manifests() else { return };
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let Ok(text) = fs::read_to_string(entry.path()) else { continue };

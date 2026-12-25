@@ -1,0 +1,47 @@
+# Self-built bundle, not a Flathub submission: cargo downloads its crates during the build.
+# Before building: `trunk build --release` in rust/ui, and clone
+# https://github.com/flathub/shared-modules into this folder.
+app-id: io.github.b1progame.CrosshairOverlay
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: CrosshairOverlay
+finish-args:
+  # The crosshair is an X11 window, also in Wayland sessions, so fallback-x11 is not enough.
+  - --socket=x11
+  - --socket=wayland
+  - --share=ipc
+  - --device=dri
+  # Tray icon.
+  - --talk-name=org.kde.StatusNotifierWatcher
+modules:
+  # The tray library the runtime does not ship.
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+  - name: crosshair-overlay
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/crosshair-overlay/cargo
+      build-args:
+        - --share=network
+    build-commands:
+      - cargo build --release --locked -p crosshair-overlay
+      - install -Dm755 target/release/CrosshairOverlay /app/bin/CrosshairOverlay
+      - install -Dm644 packaging/linux/$FLATPAK_ID.desktop /app/share/applications/$FLATPAK_ID.desktop
+      - install -Dm644 packaging/linux/$FLATPAK_ID.metainfo.xml /app/share/metainfo/$FLATPAK_ID.metainfo.xml
+      - install -Dm644 app/icons/icon.png /app/share/icons/hicolor/128x128/apps/$FLATPAK_ID.png
+      - install -Dm644 LICENSE /app/share/licenses/$FLATPAK_ID/LICENSE
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - ui/target
+          - installer
+          - dist
+          - packaging/linux/shared-modules
+      - type: file
+        path: ../../../LICENSE

@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "category": "Utility",
+    "publisher": "B1progame (Benji)",
+    "copyright": "Copyright (c) 2026 B1progame (Benji). All rights reserved.",
+    "shortDescription": "Crosshair overlay for games",
+    "icon": ["icons/icon.png"],
+    "resources": { "../../LICENSE": "LICENSE" },
+    "macOS": { "signingIdentity": "-", "minimumSystemVersion": "11.0" }
+  }
+}

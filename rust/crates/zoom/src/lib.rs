@@ -28,6 +28,19 @@ pub enum Quality {
     /// loads, and keeps doing so (with `Status::error` set) if it cannot run.
     #[serde(alias = "quality")]
     Ai,
+    /// Real-ESRGAN 4x, for graphics cards. Behaves like `Ai` while loading.
+    Max,
+}
+
+impl Quality {
+    #[cfg(windows)]
+    pub(crate) fn model(self) -> Option<ai::Model> {
+        match self {
+            Quality::Ai => Some(ai::Model::Light),
+            Quality::Max => Some(ai::Model::Max),
+            Quality::Fast | Quality::Balanced => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -81,9 +81,14 @@ fn Rail() -> impl IntoView {
     view! {
         <nav class="rail" aria-label="Sections">
             // The indicator slides to the current section.
-            <span class="rail-mark" style:transform=move || format!("translateY({}px)", ui.page.get() as usize * 68)></span>
+            <span class="rail-mark" style:transform=move || {
+                // Without a Zoom button, Settings sits one place higher.
+                let skipped = (ui.page.get() == Page::Settings && !ui.snapshot.get().platform.zoom) as usize;
+                format!("translateY({}px)", (ui.page.get() as usize - skipped) * 68)
+            }></span>
             {items.map(|(page, label, icon)| view! {
                 <button
+                    class:off=move || page == Page::Zoom && !ui.snapshot.get().platform.zoom
                     class:on=move || ui.page.get() == page
                     aria-current=move || (ui.page.get() == page).then_some("page")
                     on:click=move |_| ui.page.set(page)

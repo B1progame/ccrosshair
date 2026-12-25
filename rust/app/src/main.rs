@@ -2,8 +2,9 @@
 
 mod games;
 mod overlay;
+mod platform;
 
-use cc_core::api::{Prefs, Profile, Snapshot, UpdateInfo, ZoomStatus};
+use cc_core::api::{Platform, Prefs, Profile, Snapshot, UpdateInfo, ZoomStatus};
 use cc_core::{settings::*, storage, Definition, Settings, Style};
 use overlay::{Event, Overlay, Scene};
 use std::path::PathBuf;
@@ -21,13 +22,16 @@ struct Model {
     /// Executable of the foreground window, lower case.
     foreground: String,
     zooming: bool,
+    platform: Platform,
 }
 
 struct App {
     model: Mutex<Model>,
     overlay: Overlay,
+    #[cfg(windows)]
     update: Mutex<Option<updater::Update>>,
     /// Started on first use so people who never zoom never load the model.
+    #[cfg(windows)]
     zoom: Mutex<Option<zoom::Zoom>>,
 }
 
@@ -74,7 +78,7 @@ impl Model {
         let swap = reactive.ads_action == AdsAction::Swap && self.definition(&reactive.ads_style_id).is_some();
         Scene {
             visible: self.settings.overlay_enabled && !(self.zooming && zoom.hide_crosshair_when_zoomed),
-            zoom_key: zoom.zoom_enabled.then(|| (zoom.hotkey_sequence.clone(), zoom.activation_mode == "toggle")),
+            zoom_key: (self.platform.zoom && zoom.zoom_enabled).then(|| (zoom.hotkey_sequence.clone(), zoom.activation_mode == "toggle")),
             style: self.style(&self.active_style_id()),
             ads_on: reactive.ads_on(),
             ads_mode: reactive.ads_mode,
@@ -94,6 +98,7 @@ impl Model {
             active_style_id: self.active_style_id(),
             active_game: self.active_profile().map(|p| p.title).unwrap_or_default(),
             warnings: self.warnings.clone(),
+            platform: self.platform.clone(),
         }
     }
 
@@ -102,6 +107,7 @@ impl Model {
         let (library, problems) = storage::load_library(&root);
         self.library = library;
         self.warnings = problems;
+        self.warnings.extend(self.platform.notes.iter().cloned());
     }
 }
 
@@ -124,6 +130,7 @@ fn commit(handle: &AppHandle, change: impl FnOnce(&mut Model)) -> Result<Snapsho
 }
 
 /// Hands the stored settings to the magnifier, starting it if it was just switched on.
+#[cfg(windows)]
 fn apply_zoom(handle: &AppHandle) {
     let app = handle.state::<App>();
     let settings = lock(&app).settings.zoom();
@@ -144,6 +151,10 @@ fn apply_zoom(handle: &AppHandle) {
     }
 }
 
+/// The magnifier is Windows only.
+#[cfg(not(windows))]
+fn apply_zoom(_: &AppHandle) {}
+
 fn set_zooming(handle: &AppHandle, on: bool) {
     let app = handle.state::<App>();
     {
@@ -151,10 +162,10 @@ fn set_zooming(handle: &AppHandle, on: bool) {
         model.zooming = on;
         app.overlay.set(model.scene());
     }
-    let slot = app.zoom.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(zoom) = slot.as_ref() {
+    #[cfg(windows)]
+    if let Some(zoom) = app.zoom.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         zoom.set_active(on);
-    }
+    };
 }
 
 /// Rescans the crosshair folder and tells the window the library changed.
@@ -209,6 +220,12 @@ fn on_overlay_event(handle: &AppHandle, event: Event, exe: &str) {
             m.warnings.retain(|w| *w != text);
             m.warnings.insert(0, text);
         }
+        Event::Unavailable => {
+            m.platform.overlay = false;
+            m.platform.hotkeys = false;
+            m.platform.mouse = false;
+            m.warnings.insert(0, exe.to_string());
+        }
         Event::ToggleOverlay => m.settings.overlay_enabled = !m.settings.overlay_enabled,
         Event::NextStyle => cycle(m, 1, false),
         Event::PreviousStyle => cycle(m, -1, false),
@@ -250,7 +267,7 @@ fn toggle_favorite(handle: AppHandle, id: String) -> Result<Snapshot, String> {
 #[tauri::command]
 fn set_prefs(handle: AppHandle, prefs: Prefs) -> Result<Snapshot, String> {
     if let Some(on) = prefs.startup {
-        set_startup(on)?;
+        platform::set_startup(on)?;
     }
     commit(&handle, |m| {
         let s = &mut m.settings;
@@ -304,39 +321,6 @@ fn set_prefs(handle: AppHandle, prefs: Prefs) -> Result<Snapshot, String> {
             s.set_hotkeys(&v);
         }
     })
-}
-
-#[cfg(windows)]
-fn set_startup(on: bool) -> Result<(), String> {
-    use windows_sys::Win32::System::Registry::*;
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
-    let name = wide("CCCrosshairOverlay");
-    let code = unsafe {
-        if on {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let value = wide(&format!("\"{}\" --tray-start", exe.display()));
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                key.as_ptr(),
-                name.as_ptr(),
-                REG_SZ,
-                value.as_ptr().cast(),
-                (value.len() * 2) as u32,
-            )
-        } else {
-            match RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) {
-                2 => 0, // Already absent.
-                code => code,
-            }
-        }
-    };
-    if code == 0 { Ok(()) } else { Err(format!("Windows refused the startup change ({code})")) }
-}
-
-#[cfg(not(windows))]
-fn set_startup(_: bool) -> Result<(), String> {
-    Ok(())
 }
 
 #[tauri::command]
@@ -465,12 +449,20 @@ fn set_game(handle: AppHandle, profile: Profile, style_id: String, enabled: bool
 
 #[tauri::command]
 async fn add_game(handle: AppHandle) -> Result<Snapshot, String> {
-    let Some(file) = handle.dialog().file().add_filter("Game", &["exe"]).blocking_pick_file() else {
+    let dialog = handle.dialog().file();
+    #[cfg(windows)]
+    let dialog = dialog.add_filter("Game", &["exe"]);
+    let Some(file) = dialog.blocking_pick_file() else {
         return Ok(lock(&handle.state::<App>()).snapshot());
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let exe = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    // A macOS bundle is picked as `Name.app`, while the running program is called `Name`.
+    let exe = if cfg!(target_os = "macos") && path.extension().is_some_and(|e| e == "app") {
+        stem.to_lowercase()
+    } else {
+        path.file_name().unwrap_or_default().to_string_lossy().to_lowercase()
+    };
     commit(&handle, |m| {
         let mut all = m.profiles();
         let game_id = format!("manual:{}", stem.to_lowercase());
@@ -494,10 +486,11 @@ async fn add_game(handle: AppHandle) -> Result<Snapshot, String> {
 fn open_library_folder(app: State<App>) -> Result<(), String> {
     let path = lock(&app).settings.crosshair_storage_path.clone();
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    std::process::Command::new("explorer").arg(path).spawn().map(drop).map_err(|e| e.to_string())
+    platform::open_folder(&path)
 }
 
 /// Looks for a newer release. Nothing is downloaded until the user asks.
+#[cfg(windows)]
 #[tauri::command]
 async fn check_update(handle: AppHandle) -> Result<Option<UpdateInfo>, String> {
     let found = tauri::async_runtime::spawn_blocking(|| updater::check(env!("CARGO_PKG_VERSION")))
@@ -509,6 +502,7 @@ async fn check_update(handle: AppHandle) -> Result<Option<UpdateInfo>, String> {
     Ok(info)
 }
 
+#[cfg(windows)]
 #[tauri::command]
 async fn install_update(handle: AppHandle) -> Result<(), String> {
     let update = handle
@@ -537,6 +531,22 @@ async fn install_update(handle: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+const NO_UPDATES: &str = "In-app updates are Windows only. Get new versions from the project's releases page.";
+
+#[cfg(not(windows))]
+#[tauri::command]
+async fn check_update() -> Result<Option<UpdateInfo>, String> {
+    Err(NO_UPDATES.into())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+async fn install_update() -> Result<(), String> {
+    Err(NO_UPDATES.into())
+}
+
+#[cfg(windows)]
 #[tauri::command]
 fn set_zoom(handle: AppHandle, zoom: ZoomSettings) -> Result<Snapshot, String> {
     let mut zoom = zoom;
@@ -548,12 +558,25 @@ fn set_zoom(handle: AppHandle, zoom: ZoomSettings) -> Result<Snapshot, String> {
     Ok(snapshot)
 }
 
+#[cfg(not(windows))]
+#[tauri::command]
+fn set_zoom(_zoom: ZoomSettings) -> Result<Snapshot, String> {
+    Err("The zoom magnifier is only available on Windows.".into())
+}
+
+#[cfg(windows)]
 #[tauri::command]
 fn zoom_status(app: State<App>) -> Option<ZoomStatus> {
     app.zoom.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|z| {
         let s = z.status();
         ZoomStatus { backend: s.backend.into(), last_frame_ms: s.last_frame_ms, error: s.error }
     })
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn zoom_status() -> Option<ZoomStatus> {
+    None
 }
 
 fn show_window(handle: &AppHandle) {
@@ -584,6 +607,9 @@ fn main() {
             scan_games, set_game, add_game, open_library_folder, check_update, install_update, set_zoom, zoom_status,
         ])
         .setup(move |app| {
+            // A menu bar app: no Dock icon, and the crosshair may float over full screen apps.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let handle = app.handle().clone();
             let (settings, warning) = storage::load_settings(&data_dir);
             let mut model = Model {
@@ -593,6 +619,7 @@ fn main() {
                 warnings: Vec::new(),
                 foreground: String::new(),
                 zooming: false,
+                platform: platform::detect(),
             };
             model.reload();
             model.warnings.extend(warning);
@@ -604,7 +631,17 @@ fn main() {
                 let _ = events.run_on_main_thread(move || on_overlay_event(&handle, event, &exe));
             }));
             overlay.set(model.scene());
-            app.manage(App { model: Mutex::new(model), overlay, update: Mutex::default(), zoom: Mutex::default() });
+            // The host must be able to read the tray icon, which a Flatpak's /tmp does not allow.
+            #[cfg(target_os = "linux")]
+            let tray_dir = model.dir.join("tray");
+            app.manage(App {
+                model: Mutex::new(model),
+                overlay,
+                #[cfg(windows)]
+                update: Mutex::default(),
+                #[cfg(windows)]
+                zoom: Mutex::default(),
+            });
             apply_zoom(&handle);
 
             let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
@@ -631,6 +668,10 @@ fn main() {
                         show_window(tray.app_handle());
                     }
                 });
+            #[cfg(target_os = "linux")]
+            {
+                tray = tray.temp_dir_path(tray_dir);
+            }
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }
@@ -643,7 +684,13 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("failed to start Crosshair Overlay")
-        .run(|_, event| {
+        .run(|_handle, event| {
+            // Opening the app again from Finder asks the running copy for its window.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_window(_handle);
+                return;
+            }
             // Closing the window frees the webview; the overlay and tray keep running.
             if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
                 api.prevent_exit();

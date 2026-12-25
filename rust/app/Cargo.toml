@@ -12,13 +12,26 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 cc-core = { path = "../crates/core", features = ["raster"] }
-updater = { path = "../crates/updater" }
-zoom = { path = "../crates/zoom" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+
+# In-app updates and the zoom magnifier are Windows only.
+[target.'cfg(windows)'.dependencies]
+updater = { path = "../crates/updater" }
+zoom = { path = "../crates/zoom" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["randr", "shape", "xinput"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+global-hotkey = "0.8"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"

@@ -16,11 +16,11 @@
   <a href="rust/README.md">Build it yourself</a>
 </p>
 
-> **Version 2 is in development.** This page describes the Rust rewrite in [`rust/`](rust/). The download above is still 1.x until 2.0 is released.
+> **Version 2** is a full rewrite in Rust. A few 1.x features are [not back yet](rust/README.md#still-missing-compared-with-153); your saved data for them is kept.
 
 <p align="center">
   <a href="docs/media/promo.mp4"><img src="docs/media/promo.webp" alt="Promo: Crosshair Overlay 2 (click for the video with sound)" width="100%"></a>
-  <br><sub>Click for the video with sound.</sub>
+  <br><sub>Click for the video with sound (MP4).</sub>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 | **Right-click aiming** | Hold or toggle. Hide the crosshair or swap to another. The click still reaches the game. |
 | **Fire pulse** | The arms spread for a moment on left click. |
 | **Game profiles** | Finds Steam and Epic games and switches crosshair when one comes to the front. |
-| **Zoom** | A magnifier window with Fast, Balanced and experimental local AI 3× upscaling. |
+| **Zoom** | A magnifier window with Fast, Balanced and two local AI upscalers: a light one and Real-ESRGAN (AI Max). Windows only. |
 | **Position** | Nudge the crosshair up to 128 px in any direction. |
 | **Stays out of the way** | A native click-through overlay, a tray icon, and no window needed while you play. |
 
@@ -56,6 +56,18 @@
   <img src="docs/media/create.png" alt="The creator" width="49%">
   <img src="docs/media/settings.png" alt="Settings" width="49%">
 </p>
+
+## Linux and macOS
+
+Experimental, and not released yet. Both are built from source or by the manual GitHub workflow.
+
+| | Windows | Linux (X11) | Linux (Wayland, Flatpak) | macOS |
+| --- | --- | --- | --- | --- |
+| Crosshair overlay | yes | yes | over XWayland and Proton games | built, never run |
+| Hotkeys, right-click aiming | yes | yes | only while an X11 window has focus | built, never run |
+| Zoom and in-app update | yes | no | no | no |
+
+The Flatpak also has no start at login, game scan or per-game switching.
 
 ## Install
 
@@ -91,4 +103,4 @@ No account and no telemetry. The only network request is the update check agains
 
 ## License
 
-See [LICENSE](LICENSE). The bundled upscaling model is Apache-2.0; its notice is in [`rust/crates/zoom/assets`](rust/crates/zoom/assets).
+Made by B1progame (Benji). See [LICENSE](LICENSE). The two bundled upscaling models are Apache-2.0 and BSD-3-Clause; their notices are in [MODEL_NOTICE.md](rust/crates/zoom/assets/MODEL_NOTICE.md).

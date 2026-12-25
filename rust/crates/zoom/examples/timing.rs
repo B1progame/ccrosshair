@@ -11,7 +11,7 @@ fn main() {
         .and_then(|a| a.parse().ok())
         .unwrap_or(0);
     let zoom = Zoom::start();
-    for quality in [Quality::Fast, Quality::Balanced, Quality::Ai] {
+    for quality in [Quality::Fast, Quality::Balanced, Quality::Ai, Quality::Max] {
         zoom.set_config(Config {
             quality,
             size_px,
@@ -19,7 +19,7 @@ fn main() {
             ..Config::default()
         });
         zoom.set_active(true);
-        if quality == Quality::Ai {
+        if matches!(quality, Quality::Ai | Quality::Max) {
             std::thread::sleep(Duration::from_secs(3)); // model loading
         }
         let started = Instant::now();

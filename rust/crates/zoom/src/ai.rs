@@ -9,11 +9,41 @@ use sha2::{Digest, Sha256};
 
 use crate::image::{resize, rgb_to_ycbcr, ycbcr_to_rgb, Filter};
 
-/// Embedded in the binary, so there is no model file to ship.
-const MODEL: &[u8] = include_bytes!("../assets/super-resolution-10.onnx");
-const MODEL_SHA256: &str = "85f36ff88cc504a24af5e0602148bc56a8aa09a58eca8c0da2756f3e8186035e";
-pub const INPUT_SIDE: usize = 224;
-pub const OUTPUT_SIDE: usize = 672;
+/// Which upscaler to run. Both are embedded in the binary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Model {
+    /// Tiny 3x network on brightness only.
+    Light,
+    /// Real-ESRGAN general x4v3 on full colour: sharper, needs a graphics card.
+    Max,
+}
+
+impl Model {
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            Model::Light => include_bytes!("../assets/super-resolution-10.onnx"),
+            Model::Max => include_bytes!("../assets/realesr-general-x4v3.onnx"),
+        }
+    }
+    fn sha256(self) -> &'static str {
+        match self {
+            Model::Light => "85f36ff88cc504a24af5e0602148bc56a8aa09a58eca8c0da2756f3e8186035e",
+            Model::Max => "469e1e76e5def5d37553fc763b2296fc58fe0ea7c0ae3dee521710ee83aac37e",
+        }
+    }
+    pub fn input_side(self) -> usize {
+        match self {
+            Model::Light => 224,
+            Model::Max => 128,
+        }
+    }
+    pub fn output_side(self) -> usize {
+        match self {
+            Model::Light => 672,
+            Model::Max => 512,
+        }
+    }
+}
 
 /// ONNX Runtime allows one environment per process, so it is created once.
 /// Its ETW telemetry stays off.
@@ -31,6 +61,7 @@ fn environment() -> Result<&'static Environment, String> {
 }
 
 pub struct SuperResolution {
+    pub kind: Model,
     session: Session,
     pub backend: &'static str,
     input: Vec<f32>,
@@ -41,19 +72,19 @@ pub struct SuperResolution {
     small: Vec<u8>,
 }
 
-fn verify(model: &[u8]) -> Result<(), String> {
+fn verify(model: &[u8], expected: &str) -> Result<(), String> {
     let digest: String = Sha256::digest(model)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if digest == MODEL_SHA256 {
+    if digest == expected {
         Ok(())
     } else {
         Err("the super-resolution model checksum does not match its manifest".into())
     }
 }
 
-fn session(environment: &Environment, directml: bool) -> Result<Session, String> {
+fn session(environment: &Environment, model: &[u8], directml: bool) -> Result<Session, String> {
     let text = |e: &dyn std::fmt::Display| e.to_string();
     let mut builder = Session::builder(environment)
         .map_err(|e| text(&e))?
@@ -71,27 +102,30 @@ fn session(environment: &Environment, directml: bool) -> Result<Session, String>
             .with_execution_providers([ort::ep::DirectML::default().build().error_on_failure()])
             .map_err(|e| text(&e))?;
     }
-    builder.commit_from_memory(MODEL).map_err(|e| text(&e))
+    builder.commit_from_memory(model).map_err(|e| text(&e))
 }
 
 impl SuperResolution {
     /// DirectML if it works, otherwise CPU. Runs one warm-up inference.
-    pub fn load() -> Result<Self, String> {
-        verify(MODEL)?;
+    pub fn load(kind: Model) -> Result<Self, String> {
+        verify(kind.bytes(), kind.sha256())?;
         let environment = environment()?;
-        match Self::with(environment, true) {
+        match Self::with(environment, kind, true) {
             Ok(model) => Ok(model),
-            Err(_) => Self::with(environment, false),
+            // The large network is far too slow for live use on a processor.
+            Err(e) if kind == Model::Max => Err(e),
+            Err(_) => Self::with(environment, kind, false),
         }
     }
 
-    fn with(environment: &Environment, directml: bool) -> Result<Self, String> {
+    fn with(environment: &Environment, kind: Model, directml: bool) -> Result<Self, String> {
         let mut model = Self {
-            session: session(environment, directml)?,
+            kind,
+            session: session(environment, kind.bytes(), directml)?,
             backend: if directml { "DirectML" } else { "CPU" },
-            input: vec![0.0; INPUT_SIDE * INPUT_SIDE],
-            cb: vec![0; INPUT_SIDE * INPUT_SIDE],
-            cr: vec![0; INPUT_SIDE * INPUT_SIDE],
+            input: vec![0.0; kind.input_side().pow(2) * if kind == Model::Max { 3 } else { 1 }],
+            cb: vec![0; kind.input_side().pow(2)],
+            cr: vec![0; kind.input_side().pow(2)],
             big_cb: Vec::new(),
             big_cr: Vec::new(),
             small: Vec::new(),
@@ -100,9 +134,11 @@ impl SuperResolution {
         Ok(model)
     }
 
-    /// Y plane in `self.input` -> OUTPUT_SIDE² Y plane in 0..=1.
+    /// Runs the network on `self.input`; values come back in 0..=1.
     fn infer(&mut self) -> Result<Vec<u8>, String> {
-        let shape = [1usize, 1, INPUT_SIDE, INPUT_SIDE];
+        let side = self.kind.input_side();
+        let channels = self.input.len() / (side * side);
+        let shape = [1usize, channels, side, side];
         let tensor = TensorRef::from_array_view((shape, self.input.as_slice()))
             .map_err(|e| e.to_string())?;
         let outputs = self
@@ -112,24 +148,43 @@ impl SuperResolution {
         let (_, data) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(|e| e.to_string())?;
-        if data.len() != OUTPUT_SIDE * OUTPUT_SIDE {
+        if data.len() != self.kind.output_side().pow(2) * channels {
             return Err(format!("unexpected model output length {}", data.len()));
         }
         Ok(data
             .iter()
-            .map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
+            .map(|v| (v * 255.0 + 0.5) as u8)
             .collect())
     }
 
-    /// Writes an OUTPUT_SIDE² RGB image to `out`.
+    /// Writes an `output_side`² RGB image to `out`.
     pub fn enhance(&mut self, rgb: &[u8], side: usize, out: &mut Vec<u8>) -> Result<(), String> {
+        let (input_side, output_side) = (self.kind.input_side(), self.kind.output_side());
         resize::<3>(
             rgb,
             (side, side),
-            (INPUT_SIDE, INPUT_SIDE),
+            (input_side, input_side),
             Filter::Bilinear,
             &mut self.small,
         );
+        let pixels = input_side * input_side;
+        if self.kind == Model::Max {
+            // Planar RGB in, planar RGB out.
+            for (i, p) in self.small.chunks_exact(3).enumerate() {
+                for c in 0..3 {
+                    self.input[c * pixels + i] = p[c] as f32 / 255.0;
+                }
+            }
+            let planes = self.infer()?;
+            let (r, rest) = planes.split_at(output_side * output_side);
+            let (g, b) = rest.split_at(output_side * output_side);
+            out.clear();
+            out.reserve(planes.len());
+            for ((&r, &g), &b) in r.iter().zip(g).zip(b) {
+                out.extend_from_slice(&[r, g, b]);
+            }
+            return Ok(());
+        }
         for (i, p) in self.small.chunks_exact(3).enumerate() {
             let [y, cb, cr] = rgb_to_ycbcr([p[0], p[1], p[2]]);
             self.input[i] = y / 255.0;
@@ -137,7 +192,7 @@ impl SuperResolution {
             self.cr[i] = cr.round().clamp(0.0, 255.0) as u8;
         }
         let y = self.infer()?;
-        let (from, to) = ((INPUT_SIDE, INPUT_SIDE), (OUTPUT_SIDE, OUTPUT_SIDE));
+        let (from, to) = ((input_side, input_side), (output_side, output_side));
         resize::<1>(&self.cb, from, to, Filter::Bicubic, &mut self.big_cb);
         resize::<1>(&self.cr, from, to, Filter::Bicubic, &mut self.big_cr);
         out.clear();
@@ -155,28 +210,32 @@ mod tests {
 
     #[test]
     fn model_checksum_matches_and_tampering_is_rejected() {
-        assert!(verify(MODEL).is_ok());
-        assert!(verify(&MODEL[1..]).is_err());
+        for kind in [Model::Light, Model::Max] {
+            assert!(verify(kind.bytes(), kind.sha256()).is_ok());
+            assert!(verify(&kind.bytes()[1..], kind.sha256()).is_err());
+        }
     }
 
     #[test]
     fn model_loads_and_produces_3x_output() {
-        let mut model = SuperResolution::load().expect("model load");
+        for kind in [Model::Light, Model::Max] {
+        let mut model = SuperResolution::load(kind).expect("model load");
         let side = 100;
         let grey = vec![128u8; side * side * 3];
         let mut out = Vec::new();
         model.enhance(&grey, side, &mut out).expect("inference");
-        assert_eq!(OUTPUT_SIDE, INPUT_SIDE * 3);
-        assert_eq!(out.len(), OUTPUT_SIDE * OUTPUT_SIDE * 3);
-        let centre = out[(OUTPUT_SIDE * OUTPUT_SIDE / 2 + OUTPUT_SIDE / 2) * 3];
+        let output = kind.output_side();
+        assert_eq!(out.len(), output * output * 3);
+        let centre = out[(output * output / 2 + output / 2) * 3];
         assert!(centre.abs_diff(128) < 16, "flat grey became {centre}");
         println!("backend: {}", model.backend);
+        }
     }
 
     #[test]
     fn cpu_fallback_runs() {
         assert_eq!(
-            SuperResolution::with(environment().expect("environment"), false)
+            SuperResolution::with(environment().expect("environment"), Model::Light, false)
                 .expect("cpu")
                 .backend,
             "CPU"

@@ -11,6 +11,49 @@ pub struct Snapshot {
     pub active_style_id: String,
     pub active_game: String,
     pub warnings: Vec<String>,
+    /// What this computer can do; the window hides the rest.
+    #[serde(default)]
+    pub platform: Platform,
+}
+
+/// Feature support of the running system. The default is a system that can do everything (Windows).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Platform {
+    /// "windows", "linux" or "macos".
+    pub os: String,
+    /// The crosshair can be drawn on screen.
+    pub overlay: bool,
+    pub hotkeys: bool,
+    /// Right-button aiming and the left-button fire pulse.
+    pub mouse: bool,
+    pub zoom: bool,
+    /// Checking for and installing updates from inside the app.
+    pub update: bool,
+    pub startup: bool,
+    /// Finding installed Steam and Epic games.
+    pub game_scan: bool,
+    /// Switching the crosshair by the game in front.
+    pub game_profiles: bool,
+    /// Limits worth telling the user, in plain words.
+    pub notes: Vec<String>,
+}
+
+impl Default for Platform {
+    fn default() -> Self {
+        Self {
+            os: "windows".into(),
+            overlay: true,
+            hotkeys: true,
+            mouse: true,
+            zoom: true,
+            update: true,
+            startup: true,
+            game_scan: true,
+            game_profiles: true,
+            notes: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

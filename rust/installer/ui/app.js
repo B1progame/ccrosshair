@@ -14,6 +14,24 @@ const invoke = window.__TAURI__?.core.invoke ?? (async (command) => {
 let info;
 let current = "welcome";
 
+/* Which dot of the title bar each screen belongs to. */
+const INSTALL_STEPS = { names: ["License", "Options", "Install", "Finish"], at: { license: 0, options: 1, progress: 2, done: 3 } };
+const REMOVE_STEPS = { names: ["Confirm", "Remove", "Finish"], at: { confirm: 0, progress: 1, done: 2 } };
+
+function markSteps(name) {
+  const set = info?.uninstall ? REMOVE_STEPS : INSTALL_STEPS;
+  const now = set.at[name] ?? -1;
+  if ($("steps").children.length !== set.names.length) {
+    $("steps").replaceChildren(...set.names.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+  }
+  [...$("steps").children].forEach((item, i) => {
+    item.className = i === now ? "now" : i < now ? "past" : "";
+    if (i === now) item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+  });
+  $("steps").hidden = name === "welcome" || name === "error";
+}
+
 function show(name) {
   current = name;
   for (const screen of document.querySelectorAll(".screen")) {
@@ -22,12 +40,31 @@ function show(name) {
     screen.inert = !on;
   }
   $("x").hidden = name === "progress";
+  markSteps(name);
   requestAnimationFrame(() => document.querySelector(`[data-screen="${name}"] h1`)?.focus({ preventScroll: true }));
 }
 
+/* The license file is hard wrapped; rebuild paragraphs and headings without changing any words. */
+function renderLicense(text) {
+  const blocks = text.replace(/\r/g, "").split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
+  $("legal").replaceChildren(...blocks.map((block, i) => {
+    const heading = i > 0 && /^\d+\.\s/.test(block) && !block.includes("\n");
+    const element = document.createElement(i === 0 ? "h2" : heading ? "h3" : "p");
+    element.textContent = i === 0 ? block : block.replace(/\n/g, " ");
+    return element;
+  }));
+}
+
+function readProgress() {
+  const box = $("legal");
+  const room = box.scrollHeight - box.clientHeight;
+  $("readMeter").style.transform = `scaleX(${room > 0 ? Math.min(1, box.scrollTop / room) : 1})`;
+}
+
 window.setProgress = (percent, label) => {
-  $("ring").style.strokeDashoffset = 100 - percent;
+  for (const ring of document.querySelectorAll(".fill")) ring.style.strokeDashoffset = 100 - percent;
   $("gauge").setAttribute("aria-valuenow", percent);
+  $("percent").textContent = percent;
   $("step").textContent = label;
 };
 
@@ -73,16 +110,18 @@ async function run(command, args) {
 }
 
 async function startInstall() {
+  if (!$("accept").checked) return show("license");
   if (!(await dirOk())) return;
   run("install", { choice: { dir: $("dir").value, desktop: $("desktop").checked, autostart: $("autostart").checked } });
 }
 
+$("start").onclick = () => { show("license"); readProgress(); };
+$("licenseBack").onclick = () => show("welcome");
+$("accept").onchange = () => { $("licenseNext").disabled = !$("accept").checked; };
+$("licenseNext").onclick = () => { if ($("accept").checked) show("options"); };
+$("legal").addEventListener("scroll", readProgress, { passive: true });
+$("back").onclick = () => show("license");
 $("install").onclick = startInstall;
-$("install2").onclick = startInstall;
-$("options").onclick = () => show("options");
-$("back").onclick = async () => { if (await dirOk()) show("welcome"); };
-$("license").onclick = () => show("license");
-$("licenseBack").onclick = () => show("options");
 $("dir").onchange = dirOk;
 $("remove").onclick = () => run("uninstall");
 $("finish").onclick = () => invoke("finish", { launch: !info.uninstall && $("launch").checked });
@@ -94,8 +133,8 @@ $("bar").addEventListener("mousedown", (event) => {
 });
 addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
-  if (current === "license") show("options");
-  else if (current === "options") show("welcome");
+  if (current === "options") show("license");
+  else if (current === "license") show("welcome");
 });
 addEventListener("contextmenu", (event) => { if (event.target.tagName !== "INPUT") event.preventDefault(); });
 
@@ -106,13 +145,16 @@ invoke("info").then((result) => {
   $("where").textContent = info.dir;
   $("desktop").checked = info.desktop;
   $("autostart").checked = info.autostart;
-  $("legal").textContent = info.license;
-  $("meta").textContent = `Version ${info.version}. Installs for your account only, no administrator needed.`;
+  renderLicense(info.license);
+  $("version").textContent = $("removeVersion").textContent = `Version ${info.version}`;
+  $("doneByline").textContent = `Version ${info.version} by B1progame (Benji)`;
   if (info.upgrade && !info.uninstall) {
     $("lead").textContent = "Update your install. Profiles and settings stay as they are.";
-    $("install").textContent = $("install2").textContent = "Update";
+    $("startText").textContent = "Start update";
+    $("install").textContent = "Update";
   }
   if (info.uninstall) {
+    document.body.classList.add("removing");
     $("brand").textContent = "Remove Crosshair Overlay";
     $("retry").hidden = Boolean(info.error);
     if (info.error) return fail(info.error);
