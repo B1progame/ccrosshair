@@ -4,12 +4,12 @@ mod games;
 mod overlay;
 mod platform;
 
-use cc_core::api::{BackupPreview, Platform, Prefs, Profile, Screen, Snapshot, UpdateInfo, ZoomStatus};
+use cc_core::api::{BackupPreview, DisplayProbe, Platform, Prefs, Profile, Screen, Snapshot, UpdateInfo, ZoomStatus};
 use cc_core::creator::Drawing;
 use cc_core::loadout::{Aim, Loadout};
 use cc_core::organize;
 use cc_core::{settings::*, storage, Definition, Settings, Shape, Style};
-use overlay::{Event, Overlay, Scene};
+use overlay::{Event, Fire, Overlay, Scene};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use tauri::menu::{Menu, MenuItem};
@@ -97,8 +97,7 @@ impl Model {
     }
 
     /// A zoom key was pressed. A loadout with its own magnification only changes until the app restarts.
-    fn step_zoom(&mut self, direction: i8) {
-        let next = Settings::stepped_zoom(self.zoom_percent(), direction);
+    fn set_zoom_percent(&mut self, next: u32) {
         let own = self.active_profile().and_then(|p| Some((p.loadout()?, p.game_id)));
         match own {
             Some((loadout, game)) if loadout.zoom_percent.is_some() => {
@@ -118,6 +117,7 @@ impl Model {
         // The crosshair cover is for games, so it needs a game profile in front (as in 1.x).
         let cleanup = zoom.cleanup_enabled && self.active_profile().is_some();
         serde_json::json!({
+            "target": platform::screen_area(&zoom.target_monitor_id),
             "zoom_percent": self.zoom_percent(),
             "quality": zoom.runtime_mode,
             "position_x_percent": zoom.position_x_percent,
@@ -142,6 +142,12 @@ impl Model {
         let mut ads_on = reactive.ads_on();
         let mut ads_style = swap.then(|| self.style(&reactive.ads_style_id));
         let mut fire = (reactive.pulse_on(), reactive.fire_amplitude_percent, reactive.fire_duration_ms);
+        let mut shot = Fire {
+            gap_expansion: reactive.gap_expansion(),
+            opacity_pulse: reactive.opacity_pulse(),
+            cadence_ms: reactive.fire_cadence_ms(),
+            key: reactive.fire_key(),
+        };
         if let Some(l) = &loadout {
             // Aiming starts from the crosshair's own colours, not from the hip-fire ones.
             let plain = style.clone();
@@ -169,11 +175,22 @@ impl Model {
                 l.fire_amplitude_percent.unwrap_or(fire.1),
                 l.fire_duration_ms.map_or(fire.2, |ms| ms as i32),
             );
+            shot.gap_expansion = l.gap_expansion.unwrap_or(shot.gap_expansion);
+            shot.opacity_pulse = l.opacity_pulse.unwrap_or(shot.opacity_pulse);
+            shot.cadence_ms = l.fire_cadence_ms.unwrap_or(shot.cadence_ms);
+            if !l.fire_key_sequence.is_empty() {
+                shot.key = l.fire_key_sequence.clone();
+            }
         }
+        // No crosshair, no zoom: hiding the overlay switches both off.
+        let magnifier = self.platform.zoom && zoom.zoom_enabled && self.settings.overlay_enabled;
         Scene {
             visible: self.settings.overlay_enabled && !(self.zooming && zoom.hide_crosshair_when_zoomed),
-            // No crosshair, no zoom: hiding the overlay switches both off.
-            zoom_key: (self.platform.zoom && zoom.zoom_enabled && self.settings.overlay_enabled).then(|| (zoom.hotkey_sequence.clone(), zoom.activation_mode == "toggle")),
+            zoom_key: magnifier.then(|| (zoom.hotkey_sequence.clone(), zoom.activation_mode == "toggle")),
+            zoom_live: zoom.live_enabled,
+            // As in 1.x the wheel only counts in a game with a profile.
+            zoom_wheel: (magnifier && self.active_profile().is_some()).then_some(zoom.consume_mouse_wheel),
+            fire: shot,
             zoom_adjust: [zoom.zoom_in_hotkey_sequence, zoom.zoom_out_hotkey_sequence, zoom.zoom_reset_hotkey_sequence],
             style,
             ads_on,
@@ -249,7 +266,10 @@ fn apply_zoom(handle: &AppHandle) {
         return;
     }
     if let Ok(config) = serde_json::from_value(config) {
-        slot.get_or_insert_with(zoom::Zoom::start).set_config(config);
+        let magnifier = slot.get_or_insert_with(zoom::Zoom::start);
+        magnifier.set_config(config);
+        // A magnifier started just now must learn that it is already wanted.
+        magnifier.set_active(lock(&app).zooming);
     }
 }
 
@@ -350,7 +370,8 @@ fn on_overlay_event(handle: &AppHandle, event: Event, exe: &str) {
         Event::NextStyle => if !m.cycle_loadout(1) { cycle(m, 1, false) },
         Event::PreviousStyle => if !m.cycle_loadout(-1) { cycle(m, -1, false) },
         Event::NextFavorite => cycle(m, 1, true),
-        Event::ZoomStep(direction) => m.step_zoom(direction),
+        Event::ZoomStep(direction) => m.set_zoom_percent(Settings::stepped_zoom(m.zoom_percent(), direction)),
+        Event::ZoomWheel(direction) => m.set_zoom_percent(Settings::wheel_zoom(m.zoom_percent(), direction)),
         Event::Foreground | Event::ZoomOn | Event::ZoomOff => {}
     });
 }
@@ -441,6 +462,18 @@ fn set_prefs(handle: AppHandle, prefs: Prefs) -> Result<Snapshot, String> {
         if let Some(v) = prefs.pulse_amplitude {
             s.reactive.fire_amplitude_percent = v.clamp(0, 100);
         }
+        if let Some(v) = prefs.fire_key {
+            s.reactive.other.insert("fire_key_sequence".into(), v.trim().into());
+        }
+        if let Some(v) = prefs.fire_cadence_ms {
+            s.reactive.other.insert("fire_cadence_ms".into(), v.min(1000).into());
+        }
+        if let Some(v) = prefs.gap_expansion {
+            s.reactive.other.insert("gap_expansion".into(), v.into());
+        }
+        if let Some(v) = prefs.opacity_pulse {
+            s.reactive.other.insert("opacity_pulse".into(), v.into());
+        }
         if let Some(v) = prefs.auto_update {
             s.other.insert("auto_update_on_startup".into(), v.into());
         }
@@ -466,6 +499,11 @@ fn create_collection(handle: AppHandle, name: String, styles: Vec<String>) -> Re
 #[tauri::command]
 fn delete_collection(handle: AppHandle, id: String) -> Result<Snapshot, String> {
     commit(&handle, |m| organize::delete_collection(&mut m.settings, &id))
+}
+
+#[tauri::command]
+fn rename_collection(handle: AppHandle, id: String, name: String) -> Result<Snapshot, String> {
+    organizing(&handle, |s| organize::rename_collection(s, &id, &name))
 }
 
 #[tauri::command]
@@ -539,13 +577,14 @@ fn save_variant(handle: AppHandle, definition: Definition) -> Result<String, Str
     Ok(id)
 }
 
-/// The drawing behind a grid crosshair, with its layers when it has a `.chgrid` file.
+/// The drawing behind a crosshair: a grid one opens with its layers, any other shape is traced.
 #[tauri::command]
 fn load_drawing(app: State<App>, id: String) -> Result<Drawing, String> {
     let model = lock(&app);
     let def = model.definition(&id).ok_or("Unknown crosshair")?;
     if def.style.shape != Shape::CustomGrid {
-        return Err("Only crosshairs drawn on a grid can be opened.".into());
+        // Saving this one makes a new drawing and leaves the original alone.
+        return Ok(cc_core::creator::converted(&def.style));
     }
     let file = def.source_path.as_deref().map(PathBuf::from).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("chgrid")));
     match file {
@@ -795,6 +834,73 @@ async fn install_update() -> Result<(), String> {
     Err(NO_UPDATES.into())
 }
 
+/// Takes and drops a 2 by 2 pixel picture of every screen; nothing is kept.
+#[tauri::command]
+fn probe_displays() -> Vec<DisplayProbe> {
+    platform::probe_displays()
+}
+
+/// The report as text, so it can be read before it is saved anywhere.
+#[tauri::command]
+fn diagnostics_report(app: State<App>) -> String {
+    let (zoom, overlay, platform) = {
+        let model = lock(&app);
+        (model.settings.zoom(), model.settings.overlay_enabled, model.platform.clone())
+    };
+    #[cfg(windows)]
+    let status = app.zoom.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|z| z.status());
+    #[cfg(windows)]
+    let live = status.map(|s| {
+        serde_json::json!({
+            "backend": s.backend, "model": s.model, "captureSide": s.capture_side, "outputSide": s.output_side,
+            "outputFps": s.fps, "frameP50Ms": s.frame_p50_ms, "frameP95Ms": s.frame_p95_ms,
+            "lastFrameMs": s.last_frame_ms, "frames": s.frames, "error": s.error,
+        })
+    });
+    #[cfg(not(windows))]
+    let live: Option<serde_json::Value> = None;
+    // Only settings of the magnifier and the screens: no names, paths, games or screen content.
+    let report = serde_json::json!({
+        "format": "crosshair-overlay-diagnostics-v1",
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "system": platform.os,
+        "crosshairEnabled": overlay,
+        "zoom": {
+            "enabled": zoom.zoom_enabled, "livePreview": zoom.live_enabled, "mode": zoom.runtime_mode,
+            "percent": zoom.zoom_percent, "live": live,
+        },
+        "displays": platform::probe_displays(),
+    });
+    serde_json::to_string_pretty(&report).unwrap_or_default()
+}
+
+#[tauri::command]
+async fn save_report(handle: AppHandle, text: String) -> Result<bool, String> {
+    let Some(file) = handle
+        .dialog()
+        .file()
+        .add_filter("Report", &["json"])
+        .set_file_name("crosshair-diagnostics.json")
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Opens one of the two sources of the guidance in the browser; no other address can be asked for.
+#[tauri::command]
+fn open_guide(game: String) -> Result<(), String> {
+    let url = match game.as_str() {
+        "cs2" => "https://www.counter-strike.net/news/updates?l=english",
+        "valorant" => "https://playvalorant.com/en-us/news/game-updates/valorant-patch-notes-1-07/",
+        _ => return Err("Unknown page".into()),
+    };
+    platform::open_folder(url)
+}
+
 #[cfg(windows)]
 #[tauri::command]
 fn set_zoom(handle: AppHandle, zoom: ZoomSettings) -> Result<Snapshot, String> {
@@ -819,7 +925,18 @@ fn set_zoom(_zoom: ZoomSettings) -> Result<Snapshot, String> {
 fn zoom_status(app: State<App>) -> Option<ZoomStatus> {
     app.zoom.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|z| {
         let s = z.status();
-        ZoomStatus { backend: s.backend.into(), last_frame_ms: s.last_frame_ms, error: s.error }
+        ZoomStatus {
+            backend: s.backend.into(),
+            last_frame_ms: s.last_frame_ms,
+            error: s.error,
+            model: s.model.into(),
+            capture_side: s.capture_side,
+            output_side: s.output_side,
+            fps: s.fps,
+            frame_p50_ms: s.frame_p50_ms,
+            frame_p95_ms: s.frame_p95_ms,
+            frames: s.frames,
+        }
     })
 }
 
@@ -853,8 +970,9 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_snapshot, get_library, set_overlay, select_style, toggle_favorite, set_prefs,
-            reset_settings, preview_backup, restore_backup, get_screens, set_monitor_offset, create_collection, delete_collection, collection_members, set_tags, save_variant, load_drawing, save_drawing, delete_style, restore_style, import_files, export_styles,
+            reset_settings, preview_backup, restore_backup, get_screens, set_monitor_offset, create_collection, rename_collection, delete_collection, collection_members, set_tags, save_variant, load_drawing, save_drawing, delete_style, restore_style, import_files, export_styles,
             scan_games, set_game, set_loadouts, add_game, open_library_folder, check_update, install_update, set_zoom, zoom_status,
+            probe_displays, diagnostics_report, save_report, open_guide,
         ])
         .setup(move |app| {
             // A menu bar app: no Dock icon, and the crosshair may float over full screen apps.

@@ -90,7 +90,115 @@ pub fn primitive_cells(kind: &str, size: i32) -> Vec<[i32; 2]> {
     cells
 }
 
+pub const MAX_BRUSH: i32 = 8;
+
+/// The cells a square brush covers around one cell (1.x `_brush_cells`).
+pub fn brush_cells(at: [i32; 2], brush: i32, size: i32) -> Vec<[i32; 2]> {
+    let brush = brush.clamp(1, MAX_BRUSH);
+    let start = -(brush / 2);
+    let mut cells = Vec::new();
+    for x in start..start + brush {
+        for y in start..start + brush {
+            cells.push([at[0] + x, at[1] + y]);
+        }
+    }
+    tidy(&mut cells, size);
+    cells
+}
+
+/// A straight line of brush stamps from one cell to another.
+pub fn line_cells(from: [i32; 2], to: [i32; 2], brush: i32, size: i32) -> Vec<[i32; 2]> {
+    let ([mut x, mut y], [tx, ty]) = (from, to);
+    let (dx, dy) = ((tx - x).abs(), -(ty - y).abs());
+    let (sx, sy) = (if x < tx { 1 } else { -1 }, if y < ty { 1 } else { -1 });
+    let mut error = dx + dy;
+    let mut cells = Vec::new();
+    loop {
+        cells.extend(brush_cells([x, y], brush, size));
+        if (x, y) == (tx, ty) {
+            break;
+        }
+        let twice = 2 * error;
+        if twice >= dy {
+            error += dy;
+            x += sx;
+        }
+        if twice <= dx {
+            error += dx;
+            y += sy;
+        }
+    }
+    tidy(&mut cells, size);
+    cells
+}
+
+/// The same cells in all four corners.
+pub fn mirrored(cells: &[[i32; 2]], size: i32) -> Vec<[i32; 2]> {
+    let m = size - 1;
+    let mut all: Vec<[i32; 2]> = cells.iter().flat_map(|&[x, y]| [[x, y], [m - x, y], [x, m - y], [m - x, m - y]]).collect();
+    tidy(&mut all, size);
+    all
+}
+
+/// Stretches cells to another grid, so the drawing keeps its shape. A larger grid fills the gaps.
+pub fn scaled_cells(cells: &[[i32; 2]], from: i32, to: i32) -> Vec<[i32; 2]> {
+    let (from, to) = (from.max(1), to.max(1));
+    let span = |v: i32| {
+        let start = v * to / from;
+        start..((v + 1) * to / from).max(start + 1)
+    };
+    let mut out: Vec<[i32; 2]> = cells.iter().flat_map(|&[x, y]| span(y).flat_map(move |ny| span(x).map(move |nx| [nx, ny]))).collect();
+    tidy(&mut out, to);
+    out
+}
+
+/// Turns any crosshair into an editable drawing. Up to 64 pixels across, one cell is one pixel.
+#[cfg(feature = "raster")]
+pub fn converted(style: &Style) -> Drawing {
+    if style.shape == Shape::CustomGrid {
+        return Drawing::from_style(style);
+    }
+    let mut plain = style.clone();
+    // Only the shape counts: the outline would merge into the single color of a drawing.
+    plain.outline_enabled = false;
+    plain.animation = crate::Animation::default();
+    plain.color_rgba[3] = 255;
+    let (side, pixels) = crate::raster::render_bgra(&plain);
+    let (side, center) = (side as i32, side as i32 / 2);
+    // A very thin line can be faint all over; then anything drawn counts.
+    let least = if pixels.chunks_exact(4).any(|p| p[3] >= 120) { 120 } else { 1 };
+    let lit: Vec<[i32; 2]> = pixels
+        .chunks_exact(4)
+        .enumerate()
+        .filter(|(_, p)| p[3] >= least)
+        .map(|(i, _)| [i as i32 % side - center, i as i32 / side - center])
+        .collect();
+    let reach = lit.iter().flatten().map(|&d| if d < 0 { -d } else { d + 1 }).max().unwrap_or(0);
+    let grid = if reach <= 16 { 32 } else if reach <= 24 { 48 } else { 64 };
+    let shrink = (reach as f32 / (grid / 2) as f32).max(1.0);
+    let place = |d: i32| grid / 2 + (d as f32 / shrink).floor() as i32;
+    let cells = lit.iter().map(|&[x, y]| [place(x), place(y)]).collect();
+
+    let mut drawing = Drawing::from_style(&Style {
+        custom_grid_size: grid,
+        custom_filled_cells: cells,
+        ..style.clone()
+    });
+    drawing.name = format!("{} drawing", style.display_name).chars().take(48).collect();
+    drawing
+}
+
 impl Drawing {
+    /// Changes the grid size, stretching every layer with it.
+    pub fn resize(&mut self, size: i32) {
+        let size = size.clamp(8, 64);
+        for layer in &mut self.layers {
+            layer.filled_cells = scaled_cells(&layer.filled_cells, self.grid_size, size);
+        }
+        self.grid_size = size;
+        self.filled_cells = self.flatten();
+    }
+
     pub fn blank() -> Self {
         Self {
             name: "My crosshair".into(),
@@ -239,6 +347,44 @@ mod tests {
         let d = Drawing::from_value(&json!({"format":"crosshair-overlay-creator-v2","grid_size":8,"filled_cells":[[2,3]]}));
         assert_eq!(d.layers.len(), 1);
         assert_eq!(d.layers[0].filled_cells, vec![[2, 3]]);
+    }
+
+    #[test]
+    fn brush_and_line_cover_the_expected_cells() {
+        assert_eq!(brush_cells([3, 3], 1, 16), vec![[3, 3]]);
+        assert_eq!(brush_cells([3, 3], 2, 16), vec![[2, 2], [3, 2], [2, 3], [3, 3]]);
+        assert_eq!(brush_cells([0, 0], 3, 16).len(), 4, "cut off at the edge");
+        assert_eq!(line_cells([1, 1], [4, 4], 1, 16), vec![[1, 1], [2, 2], [3, 3], [4, 4]]);
+        assert_eq!(line_cells([5, 2], [1, 2], 1, 16).len(), 5, "backwards too");
+        assert_eq!(line_cells([2, 2], [2, 2], 1, 16), vec![[2, 2]]);
+        assert_eq!(mirrored(&[[0, 1]], 8), vec![[0, 1], [7, 1], [0, 6], [7, 6]]);
+    }
+
+    #[test]
+    fn changing_the_grid_keeps_the_shape() {
+        assert_eq!(scaled_cells(&[[1, 1]], 16, 32), vec![[2, 2], [3, 2], [2, 3], [3, 3]]);
+        assert_eq!(scaled_cells(&[[2, 2], [3, 3]], 32, 16), vec![[1, 1]]);
+        let mut d = Drawing::blank();
+        d.layers[0].filled_cells = vec![[31, 31]];
+        d.resize(64);
+        assert_eq!((d.grid_size, d.filled_cells.len()), (64, 4));
+        d.resize(500);
+        assert_eq!(d.grid_size, 64);
+    }
+
+    #[cfg(feature = "raster")]
+    #[test]
+    fn every_builtin_becomes_a_drawing() {
+        for d in crate::builtin_catalog() {
+            let drawing = converted(&d.style);
+            assert!(!drawing.filled_cells.is_empty(), "{}", d.id());
+            assert!((16..=64).contains(&drawing.grid_size), "{}", d.id());
+        }
+        let cross = Style { arm_length: 6, gap: 3, thickness: 2, ..Style::default() };
+        let drawing = converted(&cross);
+        let size = drawing.grid_size;
+        let cells = &drawing.filled_cells;
+        assert!(cells.iter().all(|&[x, y]| cells.contains(&[size - 1 - x, y])), "stays symmetric");
     }
 
     #[test]

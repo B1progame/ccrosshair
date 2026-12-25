@@ -78,6 +78,24 @@ impl Reactive {
     pub fn ads_on(&self) -> bool {
         self.ads_enabled.unwrap_or(self.hide_on_ads)
     }
+
+    /// The optional key that counts like the left button (1.x `fire_key_sequence`).
+    pub fn fire_key(&self) -> String {
+        self.other.get("fire_key_sequence").and_then(Value::as_str).unwrap_or_default().to_string()
+    }
+
+    /// Repeat while firing is held; 0 means on the press only.
+    pub fn fire_cadence_ms(&self) -> u32 {
+        self.other.get("fire_cadence_ms").and_then(Value::as_i64).unwrap_or(0).clamp(0, 1000) as u32
+    }
+
+    pub fn gap_expansion(&self) -> bool {
+        self.other.get("gap_expansion").and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    pub fn opacity_pulse(&self) -> bool {
+        self.other.get("opacity_pulse").and_then(Value::as_bool).unwrap_or(false)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -148,6 +166,12 @@ pub struct ZoomSettings {
     pub cleanup_radius: u32,
     pub cleanup_strength: u32,
     pub cleanup_preview: bool,
+    /// The zoom window stays on screen without holding the key.
+    pub live_enabled: bool,
+    /// "same_as_game" or `screen:<number>`, the main screen first.
+    pub target_monitor_id: String,
+    /// Keeps the mouse wheel from the game while it changes the magnification.
+    pub consume_mouse_wheel: bool,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -172,6 +196,9 @@ impl Default for ZoomSettings {
             cleanup_radius: 5,
             cleanup_strength: 100,
             cleanup_preview: false,
+            live_enabled: false,
+            target_monitor_id: "same_as_game".into(),
+            consume_mouse_wheel: false,
             other: Map::new(),
         }
     }
@@ -263,6 +290,11 @@ impl Settings {
         }
     }
 
+    /// Magnification after one notch of the mouse wheel: 25% steps, as in 1.x.
+    pub fn wheel_zoom(current: u32, direction: i8) -> u32 {
+        (current as i64 + 25 * direction.signum() as i64).clamp(200, 1600) as u32
+    }
+
     pub fn effective_size_percent(&self) -> i32 {
         let combined =
             (self.selected_size_percent as f32 * self.global_size_percent as f32 / 100.0).round();
@@ -311,10 +343,33 @@ mod tests {
         assert_eq!(Settings::stepped_zoom(250, -1), 200);
         assert_eq!(Settings::stepped_zoom(1550, 1), 1600);
         assert_eq!(Settings::stepped_zoom(900, 0), 200);
-        let s: Settings = serde_json::from_str(r#"{"beta_zoom":{"cleanup_radius":9,"consume_mouse_wheel":true}}"#).unwrap();
+        let s: Settings = serde_json::from_str(r#"{"beta_zoom":{"cleanup_radius":9,"auto_adapt_enabled":true}}"#).unwrap();
         let zoom = s.zoom();
         assert_eq!((zoom.cleanup_radius, zoom.animation_duration_ms), (9, 180));
-        assert_eq!(zoom.other["consume_mouse_wheel"], true);
+        assert_eq!(zoom.other["auto_adapt_enabled"], true);
+    }
+
+    #[test]
+    fn the_wheel_steps_by_25_and_stays_in_range() {
+        assert_eq!(Settings::wheel_zoom(200, 1), 225);
+        assert_eq!(Settings::wheel_zoom(200, -1), 200);
+        assert_eq!(Settings::wheel_zoom(1590, 1), 1600);
+    }
+
+    #[test]
+    fn values_of_1x_are_read_for_zoom_and_firing() {
+        let s: Settings = serde_json::from_str(
+            r#"{"beta_zoom":{"live_enabled":true,"target_monitor_id":"screen:1","consume_mouse_wheel":true},
+                "reactive":{"fire_key_sequence":"F","fire_cadence_ms":5000,"gap_expansion":false,"opacity_pulse":true}}"#,
+        )
+        .unwrap();
+        let zoom = s.zoom();
+        assert!(zoom.live_enabled && zoom.consume_mouse_wheel);
+        assert_eq!(zoom.target_monitor_id, "screen:1");
+        let r = &s.reactive;
+        assert_eq!((r.fire_key().as_str(), r.fire_cadence_ms(), r.gap_expansion(), r.opacity_pulse()), ("F", 1000, false, true));
+        let plain = Settings::default().reactive;
+        assert_eq!((plain.fire_key().as_str(), plain.fire_cadence_ms(), plain.gap_expansion(), plain.opacity_pulse()), ("", 0, true, false));
     }
 
     #[test]

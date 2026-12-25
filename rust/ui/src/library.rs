@@ -21,6 +21,16 @@ pub fn Library() -> impl IntoView {
     let collection = RwSignal::new(None::<String>);
     let naming = RwSignal::new(false);
     let new_name = RwSignal::new(String::new());
+    // ID of the collection being renamed, with the name typed so far.
+    let renaming = RwSignal::new(None::<String>);
+    let renamed = RwSignal::new(String::new());
+    let rename = move || {
+        let name = renamed.get_untracked().trim().to_string();
+        if let Some(id) = renaming.get_untracked().filter(|_| !name.is_empty()) {
+            ui.run("rename_collection", json!({ "id": id, "name": name }));
+            renaming.set(None);
+        }
+    };
     let comparing = RwSignal::new(None::<Vec<String>>);
     let finding = RwSignal::new(false);
     let collections = Memo::new(move |_| organize::collections(&ui.snapshot.get().settings));
@@ -109,10 +119,16 @@ pub fn Library() -> impl IntoView {
                 <div class="collections">
                     {move || collections.get().into_iter().map(|c| {
                         let [a, b, gone] = [c.id.clone(), c.id.clone(), c.id.clone()];
+                        let (edited, current) = (c.id.clone(), c.name.clone());
                         view! {
                             <div class="collection">
                                 <button class:on=move || collection.get().as_deref() == Some(a.as_str())
                                     title=c.name.clone() on:click=move |_| collection.set(Some(b.clone()))><span>{c.name.clone()}</span></button>
+                                <button class="icon" aria-label=format!("Rename collection {}", c.name) title="Rename collection"
+                                    on:click=move |_| {
+                                        renamed.set(current.clone());
+                                        renaming.set(Some(edited.clone()));
+                                    }><Icon name="pen"/></button>
                                 <button class="icon" aria-label=format!("Delete collection {}", c.name) title="Delete collection"
                                     on:click=move |_| {
                                         if collection.get_untracked().as_deref() == Some(gone.as_str()) { collection.set(None) }
@@ -218,6 +234,24 @@ pub fn Library() -> impl IntoView {
                         picked.set(ids);
                     })
                     on_close=Callback::new(move |()| finding.set(false))/>
+            </Show>
+            <Show when=move || renaming.with(Option::is_some)>
+                <div class="scrim" on:click=move |_| renaming.set(None)>
+                    <div class="dialog" role="dialog" aria-label="Rename collection" on:click=|e| e.stop_propagation()>
+                        <h2>"Rename collection"</h2>
+                        <input aria-label="Collection name" maxlength="64" prop:value=move || renamed.get()
+                            on:input=move |e| renamed.set(event_target_value(&e))
+                            on:keydown=move |e| match e.key().as_str() {
+                                "Enter" => rename(),
+                                "Escape" => renaming.set(None),
+                                _ => {}
+                            }/>
+                        <div class="row">
+                            <button class="ghost" on:click=move |_| renaming.set(None)>"Cancel"</button>
+                            <button class="primary" disabled=move || renamed.get().trim().is_empty() on:click=move |_| rename()>"Rename"</button>
+                        </div>
+                    </div>
+                </div>
             </Show>
             <Show when=move || naming.get()>
                 <div class="scrim" on:click=move |_| naming.set(false)>
@@ -355,9 +389,9 @@ fn Inspector(def: Definition, picked: RwSignal<Vec<String>>) -> impl IntoView {
                     <button class="ghost" on:click={let original = original.clone(); move |_| draft.set(original.clone())}>"Revert"</button>
                 </div>
             </Show>
-            {grid.then(|| view! {
-                <button class="ghost" on:click=move |_| ui.open_drawing(compare_id.get_value())><Icon name="pen"/>"Edit drawing"</button>
-            })}
+            <button class="ghost" on:click=move |_| ui.open_drawing(compare_id.get_value())>
+                <Icon name="pen"/>{if grid { "Edit drawing" } else { "Turn into a drawing" }}
+            </button>
             <Organize id=compare_id.get_value()/>
             <div class="row">
                 <button class="ghost" class:on=move || picked.with(|p| p.contains(&compare_id.get_value()))

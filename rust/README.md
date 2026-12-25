@@ -1,6 +1,6 @@
 # Crosshair Overlay 2 (Rust)
 
-A rewrite of the app in `../src` and `../frontend`. Version 2.1. See "Still missing" for what 1.x had that is not back.
+A rewrite of the app in `../src` and `../frontend`. Version 2.2. See "Still missing" for what 1.x had that is not back.
 
 ## Build
 
@@ -36,11 +36,20 @@ that, set `CROSSHAIR_DATA_DIR` to an empty folder first. Do not run 1.x and 2 at
 - An offset per screen, fullscreen-only mode, preview of the settings backup
 - A light crosshair turns gray over a bright background (Windows; exclusive full screen cannot be read)
 
+## Added in 2.2
+
+- Zoom: live preview, target screen, mouse-wheel zoom (in a game with a profile)
+- Fire key, repeat while held, gap widening and opacity pulse, everywhere and per loadout
+- Creator: line tool, brush size, grid size; any crosshair can become a drawing
+- Renaming collections, and the compatibility page
+
 ## Still missing compared with 1.5.3
 
-- Per loadout: held-fire cadence, fire key, gap expansion and opacity pulse (kept in the file, not applied)
-- Zoom: continuous live preview, a choice of target screen, mouse-wheel zoom
-- Creator: line tool, brush size, changing the grid size; turning non-grid crosshairs into drawings
-- The compatibility page
+- Zoom: the "at the crosshair" window mode (`display_mode`); capture is around the screen center and ignores the crosshair offset
+- Zoom: lowering the quality automatically when the graphics card is busy (`auto_adapt_enabled`)
+- The fade into and out of aiming (`ads_transition_ms`)
+- High contrast, interface density and text size
+- Choosing another library folder, and switching off all game profiles at once
+- Recent colors in the creator
 
 Settings for these are kept untouched in `settings.json`, so 1.x still sees them.

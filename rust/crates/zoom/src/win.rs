@@ -160,6 +160,43 @@ fn foreground_monitor() -> Result<RECT, String> {
     }
 }
 
+/// Where the window goes: `percent` of the free room on the target screen, 0 to 100 each way.
+fn placement(screen: [i32; 4], side: i32, x_percent: u8, y_percent: u8) -> (i32, i32) {
+    let [left, top, right, bottom] = screen;
+    (
+        left + (right - left - side).max(0) * x_percent.min(100) as i32 / 100,
+        top + (bottom - top - side).max(0) * y_percent.min(100) as i32 / 100,
+    )
+}
+
+/// Frame times of the last couple of seconds, for the diagnostics.
+#[derive(Default)]
+struct Timings {
+    recent: std::collections::VecDeque<(Instant, f32)>,
+    frames: u64,
+}
+
+impl Timings {
+    fn add(&mut self, now: Instant, ms: f32) {
+        self.frames += 1;
+        self.recent.push_back((now, ms));
+        while self.recent.len() > 120 {
+            self.recent.pop_front();
+        }
+    }
+
+    /// Frames within the second before `now`.
+    fn fps(&self, now: Instant) -> f32 {
+        self.recent.iter().filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(1)).count() as f32
+    }
+
+    fn percentile(&self, percent: usize) -> f32 {
+        let mut times: Vec<f32> = self.recent.iter().map(|(_, ms)| *ms).collect();
+        times.sort_by(f32::total_cmp);
+        times.get((times.len().saturating_sub(1)) * percent / 100).copied().unwrap_or(0.0)
+    }
+}
+
 /// Signed distance to a rounded square of side `side` (negative inside).
 fn distance(x: f32, y: f32, side: f32, radius: f32) -> f32 {
     let half = side / 2.0;
@@ -338,6 +375,8 @@ struct Renderer {
     shown_since: Option<Instant>,
     grown: Option<Surface>,
     shrunk: Vec<u8>,
+    /// Capture side, window side and model of the last frame.
+    last: (u32, u32, &'static str),
 }
 
 /// Size of the growing window relative to its final one: 72% at first, easing out to 100%.
@@ -388,7 +427,9 @@ impl Renderer {
 
         let monitor = foreground_monitor()?;
         let (width, height) = (monitor.right - monitor.left, monitor.bottom - monitor.top);
-        let edge = width.min(height).max(1);
+        let screen = config.target.unwrap_or([monitor.left, monitor.top, monitor.right, monitor.bottom]);
+        // The window is sized for the screen it appears on; the capture stays on the zoomed one.
+        let edge = (screen[2] - screen[0]).min(screen[3] - screen[1]).max(1);
         let side = if config.size_px == 0 {
             ((edge as f32 * 0.34).round() as i32).clamp(260, 720)
         } else {
@@ -399,7 +440,7 @@ impl Renderer {
         let view = side as usize - 2 * BORDER_INSET;
         // As in the Python version: the window side divided by the zoom factor.
         let capture_side =
-            ((side as f32 * 100.0 / config.zoom_percent as f32).round() as i32).clamp(1, edge);
+            ((side as f32 * 100.0 / config.zoom_percent as f32).round() as i32).clamp(1, width.min(height).max(1));
 
         capture(
             &mut self.source,
@@ -457,8 +498,7 @@ impl Renderer {
             self.window = Some(Window::new()?);
         }
         if let Some(window) = &self.window {
-            let x = monitor.left + (width - side) * config.position_x_percent as i32 / 100;
-            let y = monitor.top + (height - side) * config.position_y_percent as i32 / 100;
+            let (x, y) = placement(screen, side, config.position_x_percent, config.position_y_percent);
             let shown = self.shown_since.get_or_insert_with(Instant::now).elapsed();
             let small = (side as f32 * growth(shown, config.animation_ms)).round() as i32;
             if small < side {
@@ -472,6 +512,12 @@ impl Renderer {
                 window.present(panel, x, y)?;
             }
         }
+        let model = match self.model.as_ref().filter(|_| enhanced).map(|m| m.kind) {
+            Some(Model::Light) => "Light 3x super-resolution",
+            Some(Model::Max) => "Real-ESRGAN 4x",
+            None => "",
+        };
+        self.last = (capture_side as u32, side as u32, model);
         Ok(backend)
     }
 
@@ -529,13 +575,21 @@ pub fn run(commands: Receiver<Command>, wake: &Event, status: &Mutex<Status>) {
             TIMER_ALL_ACCESS,
         )
     };
-    let update = |backend, last_frame_ms, error| {
+    let update = |backend, last_frame_ms, error, last: (u32, u32, &'static str), times: &Timings| {
         *status.lock().unwrap_or_else(|e| e.into_inner()) = Status {
             backend,
             last_frame_ms,
             error,
+            model: last.2,
+            capture_side: last.0,
+            output_side: last.1,
+            fps: if backend == "off" { 0.0 } else { times.fps(Instant::now()) },
+            frame_p50_ms: times.percentile(50),
+            frame_p95_ms: times.percentile(95),
+            frames: times.frames,
         };
     };
+    let mut times = Timings::default();
 
     let mut renderer = Renderer::default();
     let mut config = Config::default();
@@ -554,7 +608,7 @@ pub fn run(commands: Receiver<Command>, wake: &Event, status: &Mutex<Status>) {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .last_frame_ms;
-                            update("off", last, renderer.model_error.clone());
+                            update("off", last, renderer.model_error.clone(), renderer.last, &times);
                         }
                     }
                 }
@@ -578,13 +632,15 @@ pub fn run(commands: Receiver<Command>, wake: &Event, status: &Mutex<Status>) {
                 .filter(|_| config.quality.model().is_some());
             match result {
                 Ok(backend) => {
-                    update(backend, elapsed.as_secs_f32() * 1000.0, ai_error);
+                    let ms = elapsed.as_secs_f32() * 1000.0;
+                    times.add(Instant::now(), ms);
+                    update(backend, ms, ai_error, renderer.last, &times);
                     next = started + FRAME;
                 }
                 Err(error) => {
                     // E.g. the secure desktop: hide and retry slowly.
                     renderer.hide();
-                    update("off", 0.0, Some(error));
+                    update("off", 0.0, Some(error), renderer.last, &times);
                     next = started + Duration::from_millis(500);
                 }
             }
@@ -611,6 +667,27 @@ mod tests {
         assert!((growth(Duration::ZERO, 180) - 0.72).abs() < 1e-6);
         assert!(growth(Duration::from_millis(90), 180) > 0.9, "eases out");
         assert_eq!(growth(Duration::from_secs(1), 180), 1.0);
+    }
+
+    #[test]
+    fn the_window_is_placed_on_the_target_screen() {
+        let second = [1920, 0, 3200, 1024];
+        assert_eq!(placement(second, 300, 0, 0), (1920, 0));
+        assert_eq!(placement(second, 300, 100, 100), (2900, 724));
+        assert_eq!(placement(second, 300, 50, 50), (2410, 362));
+    }
+
+    #[test]
+    fn frame_times_give_rate_and_percentiles() {
+        let start = Instant::now();
+        let mut times = Timings::default();
+        for i in 0..200u64 {
+            times.add(start + Duration::from_millis(i * 20), if i % 20 == 0 { 40.0 } else { 10.0 });
+        }
+        let now = start + Duration::from_millis(199 * 20);
+        assert_eq!((times.frames, times.fps(now)), (200, 50.0));
+        assert_eq!((times.percentile(50), times.percentile(95)), (10.0, 10.0));
+        assert_eq!(times.percentile(100), 40.0);
     }
 
     /// Shows the real magnifier for a moment, so it is opt-in: `cargo test -- --ignored`.

@@ -29,12 +29,60 @@ pub struct Scene {
     pub hotkeys: [String; 4],
     /// Spread percentage and milliseconds for the left-button fire pulse.
     pub pulse: Option<(i32, u32)>,
+    /// What one shot looks like and what counts as one.
+    pub fire: Fire,
+    /// The magnifier stays on screen without its key being held.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub zoom_live: bool,
+    /// The mouse wheel changes the magnification while zoomed; true also keeps it from the game.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub zoom_wheel: Option<bool>,
     /// Activation key of the magnifier and whether it toggles. `None` means the keyboard is not watched.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub zoom_key: Option<(String, bool)>,
     /// Zoom in, out and reset keys; they work while the magnifier is switched on.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub zoom_adjust: [String; 3],
+}
+
+/// The choices about the fire pulse beyond its strength and length.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fire {
+    pub gap_expansion: bool,
+    pub opacity_pulse: bool,
+    /// Milliseconds between repeats while firing is held; 0 is the press only.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub cadence_ms: u32,
+    /// A key that counts like the left button; empty for none.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub key: String,
+}
+
+impl Default for Fire {
+    fn default() -> Self {
+        Self { gap_expansion: true, opacity_pulse: false, cadence_ms: 0, key: String::new() }
+    }
+}
+
+impl Fire {
+    /// How long one shot shows. While held it ends before the next repeat, so each repeat is seen.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn length(&self, duration_ms: u32) -> u32 {
+        match self.cadence_ms {
+            0 => duration_ms,
+            cadence => duration_ms.min((cadence.max(MIN_CADENCE_MS) * 3 / 5).max(MIN_CADENCE_MS / 2)),
+        }
+    }
+}
+
+/// Faster repeats than this could not be seen.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const MIN_CADENCE_MS: u32 = 40;
+
+/// Whether the magnifier should be on screen: its key or the live preview asks for it, and it may.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn zoom_wanted(switched_on: bool, allowed: bool, key: bool, live: bool) -> bool {
+    switched_on && allowed && (key || live)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,6 +98,8 @@ pub enum Event {
     ZoomOff,
     /// Magnify more (1), less (-1) or return to 200% (0).
     ZoomStep(i8),
+    /// One notch of the mouse wheel while zoomed: up (1) or down (-1).
+    ZoomWheel(i8),
     /// Foreground window changed; carries its executable name in lower case.
     Foreground,
     /// The overlay cannot run here; carries the reason.
@@ -165,6 +215,17 @@ fn pulsed(style: &Style, percent: i32) -> Style {
     }
 }
 
+/// The crosshair during one shot: spread arms, fainter, or both.
+fn shot(style: &Style, percent: i32, fire: &Fire) -> Style {
+    let mut out = if fire.gap_expansion { pulsed(style, percent) } else { style.clone() };
+    if fire.opacity_pulse {
+        for alpha in [&mut out.color_rgba[3], &mut out.outline_rgba[3]] {
+            *alpha = (*alpha as u32 * 65 / 100) as u8;
+        }
+    }
+    out
+}
+
 /// The crosshair that should be on screen, if any.
 fn shown(scene: &Scene, aiming: bool) -> Option<&Style> {
     if !scene.visible {
@@ -181,7 +242,7 @@ fn frame(scene: &Scene, aiming: bool, pulsing: bool, ms: u64, bright: bool) -> O
     let style = style.frame_at(ms);
     let style = if gray { contrast::grayed(&style) } else { style };
     match scene.pulse {
-        Some((percent, _)) if pulsing => Some(raster::render_bgra(&pulsed(&style, percent))),
+        Some((percent, _)) if pulsing => Some(raster::render_bgra(&shot(&style, percent, &scene.fire))),
         _ => Some(raster::render_bgra(&style)),
     }
 }
@@ -200,7 +261,7 @@ mod backend {
     use std::cell::RefCell;
     use std::mem::{size_of, zeroed};
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -211,6 +272,13 @@ mod backend {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WM_REDRAW: u32 = WM_APP + 1;
+    const WM_WHEEL: u32 = WM_APP + 2;
+    /// Timer of the repeats while firing is held.
+    const TIMER_CADENCE: usize = 5;
+
+    /// What the wheel hook needs, so that it never has to wait for anything.
+    static WHEEL_TARGET: AtomicIsize = AtomicIsize::new(0);
+    static WHEEL_KEPT: AtomicBool = AtomicBool::new(false);
 
     struct State {
         overlay: Overlay,
@@ -223,6 +291,13 @@ mod backend {
         registered: [String; 4],
         keyboard: bool,
         zoom_held: bool,
+        /// The activation key asks for the magnifier (held, or latched in toggle mode).
+        zoom_key_on: bool,
+        /// Left button and fire key as last seen.
+        left_down: bool,
+        fire_down: bool,
+        /// The low-level mouse hook, installed only while the wheel changes the magnification.
+        wheel: HHOOK,
         adjust_held: [bool; 3],
         zooming: bool,
         born: std::time::Instant,
@@ -297,6 +372,10 @@ mod backend {
                     registered: Default::default(),
                     keyboard: false,
                     zoom_held: false,
+                    zoom_key_on: false,
+                    left_down: false,
+                    fire_down: false,
+                    wheel: null_mut(),
                     adjust_held: [false; 3],
                     zooming: false,
                     born: std::time::Instant::now(),
@@ -436,6 +515,18 @@ mod backend {
                 }
                 0
             }
+            WM_TIMER if wp == TIMER_CADENCE => {
+                repeat_fire();
+                0
+            }
+            WM_WHEEL => {
+                STATE.with(|s| {
+                    if let Some(state) = s.borrow().as_ref() {
+                        (state.handler)(Event::ZoomWheel(wp as isize as i8), "");
+                    }
+                });
+                0
+            }
             WM_TIMER => {
                 KillTimer(hwnd, wp);
                 STATE.with(|s| {
@@ -489,8 +580,14 @@ mod backend {
             return;
         }
         let flags = raw.data.mouse.Anonymous.Anonymous.usButtonFlags as u32;
-        if flags & RI_MOUSE_LEFT_BUTTON_DOWN != 0 {
-            start_pulse();
+        if flags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_LEFT_BUTTON_UP) != 0 {
+            // A quick click can carry both, so take the press first.
+            if flags & RI_MOUSE_LEFT_BUTTON_DOWN != 0 {
+                firing(Some(true), None);
+            }
+            if flags & RI_MOUSE_LEFT_BUTTON_UP != 0 {
+                firing(Some(false), None);
+            }
         }
         let down = if flags & RI_MOUSE_RIGHT_BUTTON_DOWN != 0 {
             true
@@ -515,12 +612,21 @@ mod backend {
         }
     }
 
-    /// Watches the keyboard only while the magnifier is switched on.
+    /// Watches the keyboard only while the magnifier or a fire key needs it.
     unsafe fn sync_keyboard() {
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             let Some(state) = s.as_mut() else { return };
-            let wanted = state.overlay.scene.lock().unwrap().zoom_key.is_some();
+            let scene = state.overlay.scene.lock().unwrap().clone();
+            let fire_key = scene.pulse.is_some() && parse_hotkey(&scene.fire.key).is_some();
+            if !fire_key {
+                state.fire_down = false;
+            }
+            if scene.zoom_key.is_none() {
+                state.zoom_key_on = false;
+                state.zoom_held = false;
+            }
+            let wanted = scene.zoom_key.is_some() || fire_key;
             if wanted == state.keyboard {
                 return;
             }
@@ -532,73 +638,157 @@ mod backend {
             };
             RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32);
             state.keyboard = wanted;
-            if !wanted && state.zooming {
-                state.zooming = false;
-                (state.handler)(Event::ZoomOff, "");
-            }
         });
     }
 
+    fn held(vk: u16) -> bool {
+        unsafe { GetAsyncKeyState(vk as i32) < 0 }
+    }
+
+    fn mods_held(mods: u32) -> bool {
+        [(1, VK_MENU), (2, VK_CONTROL), (4, VK_SHIFT)].iter().all(|&(bit, v)| mods & bit == 0 || held(v))
+    }
+
+    /// Starts or ends the magnifier, and with it the wheel hook, to match what is asked for.
+    unsafe fn sync_zoom(state: &mut State, scene: &Scene) {
+        let allowed = !scene.fullscreen_only || scene.game_in_front || state.fullscreen.on;
+        if !allowed {
+            state.zoom_key_on = false;
+        }
+        let wanted = zoom_wanted(scene.zoom_key.is_some(), allowed, state.zoom_key_on, scene.zoom_live);
+        if wanted != state.zooming {
+            state.zooming = wanted;
+            (state.handler)(if wanted { Event::ZoomOn } else { Event::ZoomOff }, "");
+        }
+        match scene.zoom_wheel.filter(|_| wanted) {
+            Some(keep) => {
+                WHEEL_KEPT.store(keep, Ordering::Relaxed);
+                if state.wheel.is_null() {
+                    WHEEL_TARGET.store(state.hwnd as isize, Ordering::Release);
+                    state.wheel = SetWindowsHookExW(WH_MOUSE_LL, Some(wheel_hook), GetModuleHandleW(null()), 0);
+                }
+            }
+            None => {
+                if !state.wheel.is_null() {
+                    UnhookWindowsHookEx(state.wheel);
+                    state.wheel = null_mut();
+                }
+            }
+        }
+    }
+
+    unsafe extern "system" fn wheel_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 && wp as u32 == WM_MOUSEWHEEL {
+            let data = &*(lp as *const MSLLHOOKSTRUCT);
+            let delta = (data.mouseData >> 16) as u16 as i16;
+            if delta != 0 {
+                let target = WHEEL_TARGET.load(Ordering::Acquire) as HWND;
+                PostMessageW(target, WM_WHEEL, delta.signum() as isize as usize, 0);
+                if WHEEL_KEPT.load(Ordering::Relaxed) {
+                    return 1;
+                }
+            }
+        }
+        CallNextHookEx(null_mut(), code, wp, lp)
+    }
+
     unsafe fn on_key(vk: u32, down: bool) {
+        let fire_key = STATE.with(|s| {
+            let s = s.borrow();
+            let scene = s.as_ref()?.overlay.scene.lock().unwrap();
+            parse_hotkey(&scene.fire.key)
+        });
+        if let Some((mods, key)) = fire_key {
+            if vk == key && (!down || mods_held(mods)) {
+                firing(None, Some(down));
+            }
+        }
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             let Some(state) = s.as_mut() else { return };
-            let (zoom_key, adjust) = {
-                let scene = state.overlay.scene.lock().unwrap();
-                (scene.zoom_key.clone(), scene.zoom_adjust.clone())
-            };
-            let Some((text, toggle)) = zoom_key else { return };
-            {
-                let scene = state.overlay.scene.lock().unwrap();
-                if scene.fullscreen_only && !scene.game_in_front && !state.fullscreen.on {
-                    return;
-                }
+            let scene = state.overlay.scene.lock().unwrap().clone();
+            let Some((text, toggle)) = &scene.zoom_key else { return };
+            if scene.fullscreen_only && !scene.game_in_front && !state.fullscreen.on {
+                return;
             }
-            let held = |v: u16| GetAsyncKeyState(v as i32) < 0;
-            let mods_ok = |mods: u32| {
-                [(1, VK_MENU), (2, VK_CONTROL), (4, VK_SHIFT)].iter().all(|&(bit, v)| mods & bit == 0 || held(v))
-            };
             for (i, direction) in [1i8, -1, 0].into_iter().enumerate() {
-                let Some((mods, key)) = parse_hotkey(&adjust[i]) else { continue };
+                let Some((mods, key)) = parse_hotkey(&scene.zoom_adjust[i]) else { continue };
                 if vk == key {
-                    let pressed = down && !state.adjust_held[i] && mods_ok(mods);
+                    let pressed = down && !state.adjust_held[i] && mods_held(mods);
                     state.adjust_held[i] = down;
                     if pressed {
                         (state.handler)(Event::ZoomStep(direction), "");
                     }
                 }
             }
-            let Some((mods, key)) = parse_hotkey(&text) else { return };
+            let Some((mods, key)) = parse_hotkey(text) else { return };
             if vk != key {
                 return;
             }
-            let pressed = down && !state.zoom_held && mods_ok(mods);
+            let pressed = down && !state.zoom_held && mods_held(mods);
             state.zoom_held = down;
-            let zooming = if toggle {
-                state.zooming ^ pressed
-            } else if down {
-                state.zooming || pressed
+            state.zoom_key_on = if *toggle {
+                state.zoom_key_on ^ pressed
             } else {
-                false
+                down && (state.zoom_key_on || pressed)
             };
-            if zooming != state.zooming {
-                state.zooming = zooming;
-                (state.handler)(if zooming { Event::ZoomOn } else { Event::ZoomOff }, "");
-            }
+            sync_zoom(state, &scene);
         });
+    }
+
+    /// Takes a change of the left button or the fire key; a new press is a shot.
+    unsafe fn firing(left: Option<bool>, key: Option<bool>) {
+        let started = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            let state = s.as_mut()?;
+            let was = state.left_down || state.fire_down;
+            state.left_down = left.unwrap_or(state.left_down);
+            state.fire_down = key.unwrap_or(state.fire_down);
+            let is = state.left_down || state.fire_down;
+            if !is {
+                KillTimer(state.hwnd, TIMER_CADENCE);
+            }
+            let cadence = state.overlay.scene.lock().unwrap().fire.cadence_ms;
+            (is && !was).then_some((state.hwnd, cadence))
+        });
+        let Some((hwnd, cadence)) = started else { return };
+        start_pulse();
+        if cadence > 0 {
+            SetTimer(hwnd, TIMER_CADENCE, cadence.max(MIN_CADENCE_MS), None);
+        }
+    }
+
+    /// The next shot while firing is held. A release that was never reported ends it too.
+    unsafe fn repeat_fire() {
+        let still = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            let Some(state) = s.as_mut() else { return false };
+            let fire = state.overlay.scene.lock().unwrap().fire.clone();
+            // The buttons are physical here, so look at both in case they are swapped.
+            state.left_down &= held(VK_LBUTTON) || held(VK_RBUTTON);
+            state.fire_down &= parse_hotkey(&fire.key).is_some_and(|(_, k)| held(k as u16));
+            let still = fire.cadence_ms > 0 && (state.left_down || state.fire_down);
+            if !still {
+                KillTimer(state.hwnd, TIMER_CADENCE);
+            }
+            still
+        });
+        if still {
+            start_pulse();
+        }
     }
 
     unsafe fn start_pulse() {
         let target = STATE.with(|s| {
             let mut s = s.borrow_mut();
             let state = s.as_mut()?;
-            let (visible, pulse) = {
+            let (visible, pulse, length) = {
                 let scene = state.overlay.scene.lock().unwrap();
-                (scene.visible, scene.pulse)
+                (scene.visible, scene.pulse, scene.pulse.map(|(_, ms)| scene.fire.length(ms)))
             };
-            let (_, ms) = pulse.filter(|_| visible)?;
+            pulse.filter(|_| visible)?;
             state.pulsing = true;
-            Some((state.hwnd, ms))
+            Some((state.hwnd, length?))
         });
         if let Some((hwnd, ms)) = target {
             SetTimer(hwnd, 1, ms, None);
@@ -660,14 +850,10 @@ mod backend {
                     }
                 }
             }
+            unsafe { sync_zoom(state, &scene) };
             let mut scene = scene;
             let allowed = !watch || scene.game_in_front || state.fullscreen.on;
             scene.visible &= allowed;
-            // Fullscreen-only mode hides the crosshair, so a running zoom ends with it.
-            if !allowed && state.zooming {
-                state.zooming = false;
-                (state.handler)(Event::ZoomOff, "");
-            }
             // The frame timer runs only while something animated is visible.
             let current = shown(&scene, state.aiming);
             let animate = current.is_some_and(|s| !s.animation.is_none());
@@ -835,6 +1021,35 @@ mod tests {
         let style = Style::default();
         assert!(pulsed(&style, 18).gap > style.gap);
         assert!(pulsed(&style, 0).gap > style.gap, "always visible");
+    }
+
+    #[test]
+    fn a_shot_can_spread_fade_or_both() {
+        let style = Style::default();
+        let fire = Fire::default();
+        assert!(shot(&style, 18, &fire).gap > style.gap);
+        let faint = shot(&style, 18, &Fire { gap_expansion: false, opacity_pulse: true, ..Fire::default() });
+        assert_eq!(faint.gap, style.gap);
+        assert!(faint.color_rgba[3] < style.color_rgba[3]);
+        assert_eq!(shot(&style, 18, &Fire { gap_expansion: false, ..Fire::default() }), style);
+    }
+
+    #[test]
+    fn a_repeat_ends_before_the_next_one() {
+        let held = |cadence_ms| Fire { cadence_ms, ..Fire::default() };
+        assert_eq!(held(0).length(120), 120);
+        assert_eq!(held(1000).length(120), 120);
+        assert_eq!(held(100).length(120), 60);
+        assert_eq!(held(1).length(120), 24);
+    }
+
+    #[test]
+    fn the_live_preview_needs_the_magnifier_switched_on() {
+        assert!(zoom_wanted(true, true, false, true));
+        assert!(zoom_wanted(true, true, true, false));
+        assert!(!zoom_wanted(true, true, false, false));
+        assert!(!zoom_wanted(false, true, true, true));
+        assert!(!zoom_wanted(true, false, true, true));
     }
 
     #[test]

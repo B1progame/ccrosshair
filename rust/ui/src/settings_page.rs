@@ -1,5 +1,5 @@
 use crate::state::Ui;
-use crate::widgets::{Segmented, Switch};
+use crate::widgets::{KeyButton, Segmented, Switch};
 use cc_core::api::{BackupPreview, Prefs, Screen, UpdateInfo};
 use leptos::task::spawn_local;
 use cc_core::settings::{AdsAction, AdsMode};
@@ -195,6 +195,34 @@ pub fn SettingsPage() -> impl IntoView {
                         on_change=move |v| ui.prefs(Prefs { pulse: Some(v), ..Prefs::default() })/>
                 </div>
                 <div class="reveal" class:open=move || settings().reactive.pulse_on()><div>
+                    <div class="line">
+                        <span>"Fire key (counts like the left button)"</span>
+                        <span class="range">
+                            <Show when=move || !settings().reactive.fire_key().is_empty()>
+                                <button class="ghost" on:click=move |_| ui.prefs(Prefs { fire_key: Some(String::new()), ..Prefs::default() })>"Remove"</button>
+                            </Show>
+                            <KeyButton label="Fire key" value=Signal::derive(move || settings().reactive.fire_key())
+                                on_pick=move |v| ui.prefs(Prefs { fire_key: Some(v), ..Prefs::default() })/>
+                        </span>
+                    </div>
+                    <label class="line">
+                        <span>"Repeat while held"</span>
+                        <span class="range">
+                            <input type="range" min="0" max="1000" step="20" prop:value=move || settings().reactive.fire_cadence_ms()
+                                on:change=move |e| ui.prefs(Prefs { fire_cadence_ms: event_target_value(&e).parse().ok(), ..Prefs::default() })/>
+                            <output>{move || match settings().reactive.fire_cadence_ms() { 0 => "Press only".to_string(), ms => format!("{ms} ms") }}</output>
+                        </span>
+                    </label>
+                    <div class="line">
+                        <span>"Widen the gap"</span>
+                        <Switch label="Widen the gap" checked=Signal::derive(move || settings().reactive.gap_expansion())
+                            on_change=move |v| ui.prefs(Prefs { gap_expansion: Some(v), ..Prefs::default() })/>
+                    </div>
+                    <div class="line">
+                        <span>"Fade briefly"</span>
+                        <Switch label="Opacity pulse" checked=Signal::derive(move || settings().reactive.opacity_pulse())
+                            on_change=move |v| ui.prefs(Prefs { opacity_pulse: Some(v), ..Prefs::default() })/>
+                    </div>
                     <label class="line">
                         <span>"Spread strength"</span>
                         <span class="range">

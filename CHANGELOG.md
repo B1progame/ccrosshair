@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.0 - 2026-12-25
+
+- Zoom: a live preview that keeps the window on screen, a choice of the screen it appears on, and mouse-wheel zoom in games with a profile (optionally kept from the game).
+- Collections can be renamed.
+- Per loadout and everywhere: an own fire key, repeat while held, gap widening and a brief fade can be set and now take effect (Windows; the key and the repeat do nothing on Linux and macOS).
+- Creator: line tool, brush size, grid size, and any crosshair can be turned into a drawing.
+- Added the compatibility page: screen capture test, zoom diagnostics, a report that can be saved, and notes on the games' own crosshair settings.
+
+### Known limits
+- The mouse wheel, fire key, repeat and zoom on a second screen have not been tried inside a game or with two screens.
+- A grid above 32 cells makes a stretched drawing larger on screen.
+
 ## 2.1.0 - 2026-12-25
 
 - Added per-game loadout editing, custom collections and tags, a duplicate finder and a compare view.

@@ -63,6 +63,8 @@ pub struct Config {
     pub cleanup_preview: bool,
     /// How long the window grows in when it appears. 0 = at once.
     pub animation_ms: u32,
+    /// Screen the window appears on as left, top, right, bottom. `None` is the one being zoomed.
+    pub target: Option<[i32; 4]>,
 }
 
 impl Default for Config {
@@ -77,6 +79,7 @@ impl Default for Config {
             cleanup_strength: 100,
             cleanup_preview: false,
             animation_ms: 0,
+            target: None,
         }
     }
 }
@@ -103,6 +106,18 @@ pub struct Status {
     /// Capture + upscale + present time of the last frame.
     pub last_frame_ms: f32,
     pub error: Option<String>,
+    /// Local AI model that produced the last frame; empty without one.
+    pub model: &'static str,
+    /// Side of the screen square that is captured, and of the window it is shown in.
+    pub capture_side: u32,
+    pub output_side: u32,
+    /// Frames shown in the last second.
+    pub fps: f32,
+    /// Median and 95th percentile of the recent frame times.
+    pub frame_p50_ms: f32,
+    pub frame_p95_ms: f32,
+    /// Frames shown since the magnifier was started.
+    pub frames: u64,
 }
 
 impl Default for Status {
@@ -111,6 +126,13 @@ impl Default for Status {
             backend: "off",
             last_frame_ms: 0.0,
             error: None,
+            model: "",
+            capture_side: 0,
+            output_side: 0,
+            fps: 0.0,
+            frame_p50_ms: 0.0,
+            frame_p95_ms: 0.0,
+            frames: 0,
         }
     }
 }

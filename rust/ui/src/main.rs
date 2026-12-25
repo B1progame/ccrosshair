@@ -1,3 +1,4 @@
+mod compat;
 mod create;
 mod games;
 mod ipc;
@@ -62,6 +63,7 @@ fn App() -> impl IntoView {
                     Page::Games => view! { <games::Games/> }.into_any(),
                     Page::Zoom => view! { <zoom_page::ZoomPage/> }.into_any(),
                     Page::Settings => view! { <settings_page::SettingsPage/> }.into_any(),
+                    Page::Compat => view! { <compat::Compat/> }.into_any(),
                 }}
             </main>
         </div>
@@ -79,17 +81,19 @@ fn Rail() -> impl IntoView {
         (Page::Games, "Games", "pad"),
         (Page::Zoom, "Zoom", "search"),
         (Page::Settings, "Settings", "sliders"),
+        (Page::Compat, "Compat", "gauge"),
     ];
     view! {
         <nav class="rail" aria-label="Sections">
             // The indicator slides to the current section.
             <span class="rail-mark" style:transform=move || {
-                // Without a Zoom button, Settings sits one place higher.
-                let skipped = (ui.page.get() == Page::Settings && !ui.snapshot.get().platform.zoom) as usize;
+                // Without a Zoom button, the entries below it sit one place higher.
+                let skipped = (ui.page.get() as usize > Page::Zoom as usize && !ui.snapshot.get().platform.zoom) as usize;
                 format!("translateY({}px)", (ui.page.get() as usize - skipped) * 68)
             }></span>
             {items.map(|(page, label, icon)| view! {
                 <button
+                    title=(page == Page::Compat).then_some("Compatibility")
                     class:off=move || page == Page::Zoom && !ui.snapshot.get().platform.zoom
                     class:on=move || ui.page.get() == page
                     aria-current=move || (ui.page.get() == page).then_some("page")

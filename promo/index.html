@@ -36,11 +36,11 @@
 </style>
 </head>
 <body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="22.5" data-width="1920" data-height="1080">
+<div id="root" data-composition-id="main" data-start="0" data-duration="30" data-width="1920" data-height="1080">
   <canvas id="bg" width="1920" height="1080"></canvas>
   <div id="stage"></div>
   <canvas id="fx" width="1920" height="1080" data-layout-ignore></canvas>
-  <audio id="music" src="assets/music.wav" data-start="0" data-duration="22.5" data-track-index="2" data-volume="1"></audio>
+  <audio id="music" src="assets/music.wav" data-start="0" data-duration="30" data-track-index="2" data-volume="1"></audio>
 </div>
 <script>
 const B = 60/128, TAU = Math.PI*2;
@@ -155,7 +155,7 @@ scene(4*B, 8*B, root=>{
 scene(8*B, 16*B, root=>{
   const win=el(root,"","position:absolute;left:0;top:0;width:1920px;height:1080px");
   const w=el(win,"glass","left:120px;top:250px;width:1680px;height:780px;overflow:hidden");
-  ["Library","Create","Games","Zoom","Settings"].forEach((n,i)=>{ el(w,"abs",`left:18px;top:${110+i*92}px;width:122px;height:76px;line-height:76px;text-align:center;border-radius:18px;font-size:24px;${i===0?"background:rgba(255,255,255,.1);color:#67d4ae;font-weight:700":"color:#98a6a0"}`,n); });
+  ["Library","Create","Games","Zoom","Settings","Compat"].forEach((n,i)=>{ el(w,"abs",`left:18px;top:${110+i*92}px;width:122px;height:76px;line-height:76px;text-align:center;border-radius:18px;font-size:24px;${i===0?"background:rgba(255,255,255,.1);color:#67d4ae;font-weight:700":"color:#98a6a0"}`,n); });
   el(w,"abs","left:158px;top:0;width:1px;height:780px;background:rgba(255,255,255,.09)");
   const nowG=cv(w,184,18,62,62);
   const nowName=el(w,"abs","left:262px;top:20px;font-size:28px;font-weight:700","Classic Cross");
@@ -315,12 +315,52 @@ scene(36*B, 42*B, root=>{
   };
 });
 
-/* 10 — end card */
-scene(42*B, 22.5, root=>{
+/* 10 — gray on bright */
+scene(42*B, 46*B, root=>{
+  const head=headline(root,"NEW  /  ALWAYS VISIBLE","White screen? Still there.","A light crosshair turns gray on bright backgrounds.",130,90);
+  const p=el(root,"glass","left:130px;top:350px;width:1660px;height:630px");
+  const g=cv(p,40,40,1580,550);
+  return u=>{ head(u); rise(p,u,.05,90);
+    const w=eio(seg(u,B*1.1,B*2.4)), edge=Math.round(1580*w);
+    g.clearAll(); g.save(); g.beginPath(); g.roundRect(0,0,1580,550,22); g.clip();
+    g.fillStyle="#070908"; g.fillRect(0,0,1580,550); g.fillStyle="#f4f6f5"; g.fillRect(0,0,edge,550); g.restore();
+    const white=mk({color_rgba:[255,255,255,255],arm_length:12,gap:6,thickness:3,outline_enabled:false});
+    const gray={...white,color_rgba:[112,112,112,255]};
+    g.save(); g.beginPath(); g.rect(edge,0,1580-edge,550); g.clip(); drawX(g,white,790,275,9); g.restore();
+    g.save(); g.beginPath(); g.rect(0,0,edge,550); g.clip(); drawX(g,gray,790,275,9); g.restore();
+  };
+});
+
+/* 11 — organize */
+scene(46*B, 50*B, root=>{
+  const head=headline(root,"NEW  /  YOUR LIBRARY","Sort it your way.","",130,110);
+  const cards=[["Collections","Create, rename, tag"],["Duplicates","Find copies, pick one"],["Compare","Two side by side"],["Loadouts","Per game, with hotkeys"]].map(([n,d],i)=>{
+    const c=el(root,"glass",`left:${130+i*420}px;top:370px;width:400px;height:520px`);
+    const t=el(c,"tile","left:26px;top:26px;width:346px;height:346px;background:#070908"), g=cv(t,0,0,344,344);
+    if(i===0) [0,1,2,3].forEach(k=>drawX(g,LIB[k+1],90+(k%2)*164,90+Math.floor(k/2)*164,Math.min(4,52/extent(LIB[k+1]))));
+    if(i===1){ const s=mk({}); drawX(g,s,100,172,4.6); drawX(g,{...s,color_rgba:[255,82,110,255]},244,172,4.6); }
+    if(i===2){ drawX(g,LIB[9],100,172,Math.min(5,60/extent(LIB[9]))); drawX(g,LIB[18],244,172,Math.min(5,60/extent(LIB[18]))); g.fillStyle="rgba(255,255,255,.18)"; g.fillRect(171,50,2,244); }
+    if(i===3) [0,1,2].forEach(k=>{ g.fillStyle="rgba(255,255,255,.07)"; g.beginPath(); g.roundRect(30,44+k*92,284,72,18); g.fill(); drawX(g,LIB[k*5+2],76,80+k*92,Math.min(2.4,26/extent(LIB[k*5+2]))); g.fillStyle=k===0?"#67d4ae":"#98a6a0"; g.font='24px "JetBrains Mono", monospace'; g.fillText("Ctrl Alt "+(k+1),130,89+k*92); });
+    el(c,"abs display","left:34px;top:394px;font-size:46px",n); el(c,"abs muted","left:36px;top:462px;font-size:25px",d); return c; });
+  return u=>{ head(u); cards.forEach((c,i)=>{ const d=i*B/2; const q=spring(u-d,18,.62); tx(c,0,(1-q)*170,lerp(.8,1,q),clamp((u-d)*10)); }); };
+});
+
+/* 12 — everything else that is new */
+scene(50*B, 58*B, root=>{
+  const head=headline(root,"NEW IN VERSION 2","And there is more.","",130,90);
+  const list=[["Creator layers","Line tool, brush, grid size"],["Reopen drawings","Or turn any crosshair into one"],["Zoom screen choice","Show it on your second screen"],["Mouse-wheel zoom","In, out and reset keys too"],["Live preview","Tune zoom while you look"],["Game crosshair cover","With a grow-in animation"],["Fire key and repeat","Gap widening, opacity pulse"],["Offset per screen","Plus fullscreen-only mode"],["Compatibility page","Capture test and report"],["Settings backup","Preview before restoring"]];
+  const cards=list.map(([n,d],i)=>{ const c=el(root,"glass",`left:${130+(i%2)*840}px;top:${260+Math.floor(i/2)*146}px;width:820px;height:128px`);
+    el(c,"","position:absolute;left:34px;top:50px;width:26px;height:26px;border-radius:9px;background:#67d4ae");
+    el(c,"abs display","left:90px;top:20px;font-size:38px",n); el(c,"abs muted","left:92px;top:76px;font-size:24px",d); return c; });
+  return u=>{ head(u); cards.forEach((c,i)=>{ const d=.08+i*B/2.6; const q=spring(u-d,18,.66); tx(c,(1-q)*(i%2?360:-360),0,1,clamp((u-d)*9)); c.style.borderColor=u>d&&u<d+B/2?"#67d4ae":"rgba(255,255,255,.13)"; }); };
+});
+
+/* 13 — end card */
+scene(58*B, 30, root=>{
   const g=cv(root,0,0,1920,1080);
   const name=el(root,"abs center display","top:440px;font-size:142px",'Crosshair Overlay <span class="accent">2</span>');
   const sub=el(root,"abs center muted","top:625px;font-size:36px","Written in Rust. By B1progame (Benji).");
-  const cta=el(root,"pill on display","left:660px;top:720px;width:600px;height:90px;border-radius:45px;font-size:40px","Version 2.0 is out now");
+  const cta=el(root,"pill on display","left:660px;top:720px;width:600px;height:90px;border-radius:45px;font-size:40px","Version 2.2 is out now");
   const os=el(root,"abs center mono","top:838px;font-size:27px;color:#c4d0cb","Windows 10 and 11  ·  Linux and macOS: experimental");
   const url=el(root,"abs center mono","top:905px;font-size:34px;letter-spacing:.06em","github.com/B1progame/ccrosshair");
   return u=>{ g.clearAll(); const a=spring(u,15,.55);
@@ -333,19 +373,19 @@ scene(42*B, 22.5, root=>{
 /* ---- background light and transitions ---- */
 const bg=document.getElementById("bg").getContext("2d"), fx=document.getElementById("fx").getContext("2d");
 function blob(x,y,r,c,a){ const g=bg.createRadialGradient(x,y,0,x,y,r); g.addColorStop(0,`rgba(${c},${a})`); g.addColorStop(1,`rgba(${c},0)`); bg.fillStyle=g; bg.fillRect(x-r,y-r,r*2,r*2); }
-const CUTS=[4*B,8*B,16*B,20*B,24*B,28*B,32*B,36*B,42*B];
+const CUTS=[4*B,8*B,16*B,20*B,24*B,28*B,32*B,36*B,42*B,46*B,50*B,58*B];
 function render(t){
   bg.fillStyle="#0c0f0e"; bg.fillRect(0,0,1920,1080);
   const i=clamp(t/.9);
   blob(300+Math.sin(t*.55)*260, 180+Math.cos(t*.4)*140, 900, "64,110,255", .30*i);
   blob(1640+Math.cos(t*.47)*240, 880+Math.sin(t*.6)*150, 900, "150,90,255", .26*i);
   blob(1150+Math.sin(t*.35+2)*420, 320+Math.cos(t*.5+1)*260, 700, "103,212,174", .17*i);
-  let kick=0; if(t>1.875 && t<19.7){ kick=Math.exp(-((t%B))*9); }
+  let kick=0; if(t>1.875 && t<27.2){ kick=Math.exp(-((t%B))*9); }
   for(const s of SCENES){
-    const u=t-s.start, on=t>=s.start-1e-6 && (t<s.end || (s.end>=22.5));
+    const u=t-s.start, on=t>=s.start-1e-6 && (t<s.end || (s.end>=30));
     if(!on){ s.root.style.opacity=0; s.root.style.visibility="hidden"; continue; }
     s.root.style.visibility="visible";
-    const inK=s.start===0?1:out(seg(u,0,.24)), left=s.end-t, outK=s.end>=22.5?0:Math.pow(1-clamp(left/.16),2);
+    const inK=s.start===0?1:out(seg(u,0,.24)), left=s.end-t, outK=s.end>=30?0:Math.pow(1-clamp(left/.16),2);
     s.root.style.opacity=clamp((s.start===0?1:u/.07))*(1-outK);
     s.root.style.transform=`scale(${lerp(1.09,1,inK)*(1+outK*.12)*(1+kick*.004)})`;
     s.draw(u);
@@ -360,7 +400,7 @@ function render(t){
 const proxy={ _t:0, get t(){ return this._t; }, set t(v){ this._t=v; render(v); } };
 window.__timelines = window.__timelines || {};
 const tl=gsap.timeline({paused:true});
-tl.fromTo(proxy,{t:0},{t:22.5,duration:22.5,ease:"none",immediateRender:true},0);
+tl.fromTo(proxy,{t:0},{t:30,duration:30,ease:"none",immediateRender:true},0);
 window.__timelines["main"]=tl;
 render(0);
 </script>

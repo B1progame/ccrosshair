@@ -82,6 +82,20 @@ pub fn create_collection(settings: &mut Settings, name: &str, ids: &[String], st
     Ok(id)
 }
 
+/// Renames a collection; its ID, members and unknown keys stay.
+pub fn rename_collection(settings: &mut Settings, id: &str, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err("A collection name has 1 to 64 characters.".into());
+    }
+    if collections(settings).iter().any(|c| c.id != id && c.name.to_lowercase() == name.to_lowercase()) {
+        return Err("A collection with that name already exists.".into());
+    }
+    let found = raw_collections(settings).iter_mut().find(|c| c["collection_id"] == id);
+    found.ok_or("That collection no longer exists.")?["name"] = name.into();
+    Ok(())
+}
+
 pub fn delete_collection(settings: &mut Settings, id: &str) {
     raw_collections(settings).retain(|c| c["collection_id"] != id);
 }
@@ -181,6 +195,25 @@ mod tests {
         assert_eq!(s.other["library_collections"][1]["odd"], 1);
         delete_collection(&mut s, &id);
         assert_eq!(collections(&s).len(), 1);
+    }
+
+    #[test]
+    fn renaming_keeps_members_and_refuses_taken_names() {
+        let mut s: Settings = serde_json::from_value(json!({
+            "library_collections": [
+                {"collection_id":"a","name":"Old","style_ids":["x"],"colour":"red"},
+                {"collection_id":"b","name":"Other","style_ids":[]}
+            ]
+        }))
+        .unwrap();
+        rename_collection(&mut s, "a", " Rifles ").unwrap();
+        assert_eq!(collections(&s)[0].name, "Rifles");
+        assert_eq!(collections(&s)[0].style_ids, ids(&["x"]));
+        assert_eq!(s.other["library_collections"][0]["colour"], "red");
+        rename_collection(&mut s, "a", "rifles").unwrap();
+        assert!(rename_collection(&mut s, "a", "OTHER").is_err(), "taken");
+        assert!(rename_collection(&mut s, "a", "  ").is_err(), "empty");
+        assert!(rename_collection(&mut s, "gone", "New").is_err(), "missing");
     }
 
     #[test]

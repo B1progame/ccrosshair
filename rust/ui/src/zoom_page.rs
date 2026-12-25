@@ -1,7 +1,7 @@
 use crate::settings_page::{combo, combo_or_plain};
 use crate::state::Ui;
 use crate::widgets::{Segmented, Switch};
-use cc_core::api::ZoomStatus;
+use cc_core::api::{Screen, ZoomStatus};
 use cc_core::settings::ZoomSettings;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -35,6 +35,13 @@ pub fn ZoomPage() -> impl IntoView {
     on_cleanup(move || {
         if let Ok(handle) = poll {
             handle.clear();
+        }
+    });
+
+    let screens = RwSignal::new(Vec::<Screen>::new());
+    spawn_local(async move {
+        if let Ok(list) = crate::ipc::call::<Vec<Screen>>("get_screens", json!({})).await {
+            screens.try_set(list);
         }
     });
 
@@ -123,6 +130,11 @@ pub fn ZoomPage() -> impl IntoView {
                         </button>
                     </div>
                     <div class="line">
+                        <span>"Live preview (stays on screen without the key)"</span>
+                        <Switch label="Live preview" checked=Signal::derive(move || zoom().live_enabled)
+                            on_change=move |v| change(&|z| z.live_enabled = v)/>
+                    </div>
+                    <div class="line">
                         <span>"Activation"</span>
                         <Segmented label="Activation" options=MODES selected=mode on_pick=move |i| change(&|z| z.activation_mode = ["hold", "toggle"][i].into())/>
                     </div>
@@ -131,6 +143,25 @@ pub fn ZoomPage() -> impl IntoView {
                         <Segmented label="Quality" options=QUALITY selected=quality on_pick=move |i| change(&|z| z.runtime_mode = QUALITY_KEYS[i].into())/>
                     </div>
                     {percent("Magnification", 200, 1600, 50, |z| z.zoom_percent, |z, v| z.zoom_percent = v)}
+                    <label class="line">
+                        <span>"Show the window on"</span>
+                        <select on:change=move |e| { let v = event_target_value(&e); change(&|z| z.target_monitor_id = v.clone()) }>
+                            {move || {
+                                let chosen = zoom().target_monitor_id;
+                                // A screen that is unplugged now stays selected, so the choice survives.
+                                let gone = chosen != "same_as_game" && !screens.get().iter().any(|s| s.id == chosen);
+                                view! {
+                                    <option value="same_as_game" selected=chosen == "same_as_game">"The screen being zoomed"</option>
+                                    {screens.get().into_iter().enumerate().map(|(i, s)| view! {
+                                        <option value=s.id.clone() selected=s.id == chosen>
+                                            {format!("Screen {}, {} × {}{}", i + 1, s.width, s.height, if s.primary { " (main)" } else { "" })}
+                                        </option>
+                                    }).collect_view()}
+                                    {gone.then(|| view! { <option value=chosen.clone() selected=true>"A screen that is not connected"</option> })}
+                                }
+                            }}
+                        </select>
+                    </label>
                     {percent("Window position, across", 0, 100, 1, |z| z.position_x_percent as u32, |z, v| z.position_x_percent = v as u8)}
                     {percent("Window position, down", 0, 100, 1, |z| z.position_y_percent as u32, |z, v| z.position_y_percent = v as u8)}
                     <div class="line">
@@ -151,7 +182,12 @@ pub fn ZoomPage() -> impl IntoView {
             <div class="only" class:off=move || !enabled.get()>
                 <div class="group">
                     <h2>"While zoomed"</h2>
-                    <p>"Step the magnification by 100% without opening the app."</p>
+                    <p>"The keys step the magnification by 100%. In a game with a profile, the mouse wheel steps it by 25%."</p>
+                    <div class="line">
+                        <span>"Keep the wheel from the game while zoomed"</span>
+                        <Switch label="Keep the mouse wheel from the game" checked=Signal::derive(move || zoom().consume_mouse_wheel)
+                            on_change=move |v| change(&|z| z.consume_mouse_wheel = v)/>
+                    </div>
                     {adjust_key("Zoom in", |z| &z.zoom_in_hotkey_sequence, |z, v| z.zoom_in_hotkey_sequence = v)}
                     {adjust_key("Zoom out", |z| &z.zoom_out_hotkey_sequence, |z, v| z.zoom_out_hotkey_sequence = v)}
                     {adjust_key("Back to 200%", |z| &z.zoom_reset_hotkey_sequence, |z, v| z.zoom_reset_hotkey_sequence = v)}

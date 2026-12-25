@@ -1,7 +1,7 @@
 use crate::library::hex;
 use crate::state::Ui;
-use crate::widgets::{art, Icon};
-use cc_core::creator::{primitive_cells, Drawing, Layer, MAX_LAYERS, PRIMITIVES};
+use crate::widgets::{art, Icon, Segmented};
+use cc_core::creator::{brush_cells, line_cells, mirrored, primitive_cells, Drawing, Layer, MAX_BRUSH, MAX_LAYERS, PRIMITIVES};
 use cc_core::Shape;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -11,9 +11,15 @@ struct Board {
     drawing: Drawing,
     /// ID of the layer the mouse paints on.
     active: String,
-    past: Vec<Vec<Layer>>,
-    future: Vec<Vec<Layer>>,
+    past: Vec<Step>,
+    future: Vec<Step>,
 }
+
+/// What undo brings back: the grid size and the layers on it.
+type Step = (i32, Vec<Layer>);
+
+const TOOLS: &[&str] = &["Brush", "Line"];
+const GRIDS: [i32; 5] = [16, 24, 32, 48, 64];
 
 impl Board {
     fn open(drawing: Drawing) -> Self {
@@ -23,8 +29,17 @@ impl Board {
         Self { drawing, active, past: Vec::new(), future: Vec::new() }
     }
 
+    fn step(&self) -> Step {
+        (self.drawing.grid_size, self.drawing.layers.clone())
+    }
+
+    fn restore(&mut self, (size, layers): Step) {
+        self.drawing.grid_size = size;
+        self.drawing.layers = layers;
+    }
+
     fn checkpoint(&mut self) {
-        self.past.push(self.drawing.layers.clone());
+        self.past.push(self.step());
         if self.past.len() > 100 {
             self.past.remove(0);
         }
@@ -32,14 +47,31 @@ impl Board {
     }
 
     fn undo(&mut self) {
-        if let Some(layers) = self.past.pop() {
-            self.future.push(std::mem::replace(&mut self.drawing.layers, layers));
+        if let Some(step) = self.past.pop() {
+            self.future.push(self.step());
+            self.restore(step);
         }
     }
 
     fn redo(&mut self) {
-        if let Some(layers) = self.future.pop() {
-            self.past.push(std::mem::replace(&mut self.drawing.layers, layers));
+        if let Some(step) = self.future.pop() {
+            self.past.push(self.step());
+            self.restore(step);
+        }
+    }
+
+    /// Paints or erases cells on the active layer; painting also shows a hidden layer.
+    fn put(&mut self, cells: &[[i32; 2]], on: bool) {
+        let Some(layer) = self.layer() else { return };
+        layer.visible |= on;
+        if on {
+            for cell in cells {
+                if !layer.filled_cells.contains(cell) {
+                    layer.filled_cells.push(*cell);
+                }
+            }
+        } else {
+            layer.filled_cells.retain(|c| !cells.contains(c));
         }
     }
 
@@ -77,36 +109,57 @@ pub fn Create() -> impl IntoView {
     let stroke = StoredValue::new(None::<bool>);
 
     let size = Memo::new(move |_| board.with(|b| b.drawing.grid_size));
-    let paint = move |ev: &web_sys::PointerEvent, on: bool| {
-        let Some(el) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
+    let line = RwSignal::new(false);
+    let brush = RwSignal::new(1);
+    // First end of a line, and the cell under the pointer to preview it.
+    let anchor = RwSignal::new(None::<[i32; 2]>);
+    let hover = RwSignal::new(None::<[i32; 2]>);
+    let cell_at = move |ev: &web_sys::PointerEvent| {
+        let el = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok())?;
         let r = el.get_bounding_client_rect();
         let n = size.get_untracked();
         let x = ((ev.client_x() as f64 - r.left()) / r.width() * n as f64).floor() as i32;
         let y = ((ev.client_y() as f64 - r.top()) / r.height() * n as f64).floor() as i32;
-        if !(0..n).contains(&x) || !(0..n).contains(&y) {
-            return;
-        }
-        let m = n - 1;
-        let spots = if mirror.get_untracked() {
-            vec![[x, y], [m - x, y], [x, m - y], [m - x, m - y]]
-        } else {
-            vec![[x, y]]
+        ((0..n).contains(&x) && (0..n).contains(&y)).then_some([x, y])
+    };
+    // The brush or a whole line, with the mirroring applied.
+    let stamp = move |from: Option<[i32; 2]>, to: [i32; 2]| {
+        let n = size.get_untracked();
+        let cells = match from {
+            Some(from) => line_cells(from, to, brush.get_untracked(), n),
+            None => brush_cells(to, brush.get_untracked(), n),
         };
-        board.update(|b| {
-            if let Some(layer) = b.layer() {
-                layer.visible |= on;
-                for spot in spots {
-                    let found = layer.filled_cells.iter().position(|c| *c == spot);
-                    match (found, on) {
-                        (None, true) => layer.filled_cells.push(spot),
-                        (Some(i), false) => {
-                            layer.filled_cells.remove(i);
-                        }
-                        _ => {}
-                    }
-                }
+        if mirror.get_untracked() { mirrored(&cells, n) } else { cells }
+    };
+    let paint = move |ev: &web_sys::PointerEvent, on: bool| {
+        let Some(cell) = cell_at(ev) else { return };
+        let cells = stamp(None, cell);
+        board.update(|b| b.put(&cells, on));
+    };
+    // The line that a click would draw now.
+    let preview = Memo::new(move |_| {
+        let (Some(from), Some(to)) = (anchor.get(), hover.get()) else { return String::new() };
+        brush.track();
+        mirror.track();
+        stamp(Some(from), to).iter().map(|[x, y]| format!("M{x} {y}h1v1h-1z")).collect::<String>()
+    });
+    // A first click marks one end, the second draws; the right button erases the line instead.
+    let line_click = move |ev: &web_sys::PointerEvent, on: bool| {
+        let Some(cell) = cell_at(ev) else { return };
+        match anchor.get_untracked() {
+            None => {
+                anchor.set(Some(cell));
+                hover.set(Some(cell));
             }
-        });
+            Some(from) => {
+                let cells = stamp(Some(from), cell);
+                board.update(|b| {
+                    b.checkpoint();
+                    b.put(&cells, on);
+                });
+                anchor.set(None);
+            }
+        }
     };
 
     let color = Memo::new(move |_| board.with(|b| b.drawing.color_hex.to_lowercase()));
@@ -164,12 +217,20 @@ pub fn Create() -> impl IntoView {
                     on:contextmenu=|e| e.prevent_default()
                     on:pointerdown=move |e| {
                         let on = e.button() != 2;
-                        stroke.set_value(Some(on));
-                        board.update(Board::checkpoint);
-                        paint(&e, on);
+                        if line.get_untracked() {
+                            line_click(&e, on);
+                        } else {
+                            stroke.set_value(Some(on));
+                            board.update(Board::checkpoint);
+                            paint(&e, on);
+                        }
                     }
-                    on:pointermove=move |e| if let Some(on) = stroke.get_value() {
-                        if e.buttons() == 0 { stroke.set_value(None) } else { paint(&e, on) }
+                    on:pointermove=move |e| {
+                        if line.get_untracked() {
+                            hover.set(cell_at(&e));
+                        } else if let Some(on) = stroke.get_value() {
+                            if e.buttons() == 0 { stroke.set_value(None) } else { paint(&e, on) }
+                        }
                     }
                     on:pointerup=move |_| stroke.set_value(None)>
                     <defs>
@@ -182,6 +243,7 @@ pub fn Create() -> impl IntoView {
                     <path fill=move || color.get() d=move || style.with(|s| {
                         s.custom_filled_cells.iter().map(|[x, y]| format!("M{x} {y}h1v1h-1z")).collect::<String>()
                     })></path>
+                    <path class="preview" d=move || preview.get()></path>
                 </svg>
             </div>
             <aside class="inspector">
@@ -209,6 +271,26 @@ pub fn Create() -> impl IntoView {
                         let v = event_target_value(&e);
                         if hex(&v).is_some() { board.update(|b| b.drawing.color_hex = v.to_uppercase()) }
                     }/></label>
+                <Segmented label="Tool" options=TOOLS selected=Signal::derive(move || line.get() as usize)
+                    on_pick=move |i| { line.set(i == 1); anchor.set(None) }/>
+                <Show when=move || line.get()>
+                    <p class="hint">{move || if anchor.get().is_some() { "Click where the line ends." } else { "Click where the line starts." }}</p>
+                </Show>
+                <label class="slider"><span>"Brush"</span><input type="range" min="1" max=MAX_BRUSH.to_string() prop:value=move || brush.get()
+                    on:input=move |e| if let Ok(v) = event_target_value(&e).parse() { brush.set(v) }/><output>{move || brush.get()}</output></label>
+                <label class="field">"Grid size"<select on:change=move |e| {
+                    let Ok(v) = event_target_value(&e).parse::<i32>() else { return };
+                    anchor.set(None);
+                    board.update(|b| if v != b.drawing.grid_size { b.checkpoint(); b.drawing.resize(v) })
+                }>
+                    {move || {
+                        let current = size.get();
+                        // A file may use another size; it stays listed.
+                        let mut sizes = GRIDS.to_vec();
+                        if !sizes.contains(&current) { sizes.push(current); sizes.sort_unstable() }
+                        sizes.into_iter().map(|n| view! { <option value=n.to_string() selected=n == current>{format!("{n} × {n}")}</option> }).collect_view()
+                    }}
+                </select></label>
                 <label class="check"><input type="checkbox" prop:checked=move || mirror.get()
                     on:change=move |e| mirror.set(event_target_checked(&e))/>"Mirror in all four corners"</label>
 

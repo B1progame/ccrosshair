@@ -56,6 +56,34 @@ pub fn Segmented(
     }
 }
 
+/// A button that records the next key. Shows "None" while no key is set.
+#[component]
+pub fn KeyButton(
+    label: &'static str,
+    #[prop(into)] value: Signal<String>,
+    on_pick: impl Fn(String) + 'static,
+) -> impl IntoView {
+    let waiting = RwSignal::new(false);
+    view! {
+        <button class="hotkey" aria-label=label class:recording=move || waiting.get()
+            on:click=move |_| waiting.set(true)
+            on:blur=move |_| waiting.set(false)
+            on:keydown=move |e| {
+                if !waiting.get() { return }
+                e.prevent_default();
+                e.stop_propagation();
+                if e.key() == "Escape" { waiting.set(false); return }
+                let Some(text) = crate::settings_page::combo_or_plain(&e) else { return };
+                waiting.set(false);
+                on_pick(text);
+            }>
+            {move || if waiting.get() { "Press a key".to_string() }
+                else if value.with(String::is_empty) { "None".to_string() }
+                else { value.get().replace('+', " ") }}
+        </button>
+    }
+}
+
 #[component]
 pub fn Icon(name: &'static str) -> impl IntoView {
     let path = match name {
@@ -71,6 +99,7 @@ pub fn Icon(name: &'static str) -> impl IntoView {
         "trash" => "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
         "export" => "M12 15V4M8 8l4-4 4 4M5 14v6h14v-6",
         "import" => "M12 4v11M8 11l4 4 4-4M5 14v6h14v-6",
+        "gauge" => "M4 18a8 8 0 1116 0zM12 18l4-5",
         "eye" => "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 110 6 3 3 0 010-6z",
         "eye-off" => "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM4 4l16 16",
         _ => "",

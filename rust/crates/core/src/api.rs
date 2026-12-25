@@ -98,6 +98,35 @@ pub struct ZoomStatus {
     pub backend: String,
     pub last_frame_ms: f32,
     pub error: Option<String>,
+    /// Local AI model in use; empty when scaling without one.
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub capture_side: u32,
+    #[serde(default)]
+    pub output_side: u32,
+    #[serde(default)]
+    pub fps: f32,
+    #[serde(default)]
+    pub frame_p50_ms: f32,
+    #[serde(default)]
+    pub frame_p95_ms: f32,
+    #[serde(default)]
+    pub frames: u64,
+}
+
+/// Whether a tiny test picture of one screen could be taken.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayProbe {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub primary: bool,
+    pub scale_percent: u32,
+    pub capture_ok: bool,
+    pub status: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -124,6 +153,10 @@ pub struct Prefs {
     pub gray_on_bright: Option<bool>,
     pub pulse: Option<bool>,
     pub pulse_amplitude: Option<i32>,
+    pub fire_key: Option<String>,
+    pub fire_cadence_ms: Option<u32>,
+    pub gap_expansion: Option<bool>,
+    pub opacity_pulse: Option<bool>,
     pub hotkeys: Option<[String; 4]>,
     pub auto_update: Option<bool>,
 }

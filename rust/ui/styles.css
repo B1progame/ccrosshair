@@ -392,3 +392,15 @@ option { background: var(--surface); color: var(--text); }
 .layer .pick { justify-content: flex-start; overflow: hidden; white-space: nowrap; }
 
 .changes { padding-left: 18px; }
+
+/* Creator line preview */
+.board .preview { fill: color-mix(in srgb, var(--accent) 55%, transparent); pointer-events: none; }
+.create .inspector > .seg { grid-template-columns: repeat(2, 1fr); }
+
+/* Compatibility */
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.facts > div { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; background: var(--glass); border: 1px solid var(--edge); border-radius: 14px; min-width: 0; }
+.facts strong { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.group .line.guide { align-items: center; }
+.guide > div { display: flex; flex-direction: column; min-width: 0; }
+.guide button { flex: none; }

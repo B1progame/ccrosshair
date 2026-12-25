@@ -99,6 +99,59 @@ pub fn screens() -> Vec<cc_core::api::Screen> {
     Vec::new()
 }
 
+/// Left, top, right, bottom of the screen called `screen:<number>`, if it is there.
+pub fn screen_area(id: &str) -> Option<[i32; 4]> {
+    let number: usize = id.strip_prefix("screen:")?.parse().ok()?;
+    #[cfg(windows)]
+    return monitors().get(number).map(|(_, r, _)| [r.left, r.top, r.right, r.bottom]);
+    #[cfg(not(windows))]
+    {
+        let _ = number;
+        None
+    }
+}
+
+#[cfg(windows)]
+pub fn probe_displays() -> Vec<cc_core::api::DisplayProbe> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    monitors()
+        .into_iter()
+        .map(|(monitor, r, primary)| {
+            let (mut dpi_x, mut dpi_y) = (96, 96);
+            let capture_ok = unsafe {
+                GetDpiForMonitor(monitor as HMONITOR, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+                let screen = GetDC(std::ptr::null_mut());
+                let memory = CreateCompatibleDC(screen);
+                let bitmap = CreateCompatibleBitmap(screen, 2, 2);
+                let old = SelectObject(memory, bitmap);
+                let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                let copied = !bitmap.is_null() && BitBlt(memory, 0, 0, 2, 2, screen, x, y, SRCCOPY) != 0;
+                SelectObject(memory, old);
+                DeleteObject(bitmap);
+                DeleteDC(memory);
+                ReleaseDC(std::ptr::null_mut(), screen);
+                copied
+            };
+            cc_core::api::DisplayProbe {
+                x: r.left,
+                y: r.top,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+                primary,
+                scale_percent: dpi_x * 100 / 96,
+                capture_ok,
+                status: if capture_ok { "A test picture could be taken." } else { "No test picture could be taken." }.into(),
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub fn probe_displays() -> Vec<cc_core::api::DisplayProbe> {
+    Vec::new()
+}
+
 #[cfg(windows)]
 pub fn set_startup(on: bool) -> Result<(), String> {
     use windows_sys::Win32::System::Registry::*;

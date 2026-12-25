@@ -13,6 +13,7 @@ pub enum Page {
     Games,
     Zoom,
     Settings,
+    Compat,
 }
 
 #[derive(Clone)]

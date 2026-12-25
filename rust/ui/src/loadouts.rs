@@ -1,7 +1,7 @@
 //! The loadout editor of one game.
 
 use crate::state::Ui;
-use crate::widgets::{Reticle, Segmented};
+use crate::widgets::{KeyButton, Reticle, Segmented};
 use cc_core::api::Profile;
 use cc_core::loadout::{Aim, Loadout, MAX_LOADOUTS};
 use leptos::prelude::*;
@@ -93,6 +93,13 @@ pub fn Editor(profile: Profile, on_close: Callback<()>) -> impl IntoView {
         Some(true) => 1,
         Some(false) => 2,
     });
+    let choice = |v: Option<bool>| match v {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    };
+    let widen = Signal::derive(move || choice(value().gap_expansion));
+    let fade = Signal::derive(move || choice(value().opacity_pulse));
     let add = move |_: leptos::ev::MouseEvent| {
         let mut copy = value();
         copy.loadout_id = format!("loadout-{}", js_sys::Date::now() as u64);
@@ -186,6 +193,47 @@ pub fn Editor(profile: Profile, on_close: Callback<()>) -> impl IntoView {
                             </span>
                         </label>
                     </Show>
+                    <Show when=move || !ui.snapshot.get().settings.reactive.enabled>
+                        <p>"Fire effects are off in Settings, so these choices show nothing until they are on."</p>
+                    </Show>
+                    <div class="line">
+                        <span>"Widen the gap"</span>
+                        <Segmented label="Widen the gap" options=SPREAD selected=widen
+                            on_pick=move |i| edit(&|l| l.gap_expansion = [None, Some(true), Some(false)][i])/>
+                    </div>
+                    <div class="line">
+                        <span>"Fade briefly"</span>
+                        <Segmented label="Opacity pulse" options=SPREAD selected=fade
+                            on_pick=move |i| edit(&|l| l.opacity_pulse = [None, Some(true), Some(false)][i])/>
+                    </div>
+                    <div class="line">
+                        <span>"Own fire key"</span>
+                        <span class="range">
+                            <Show when=move || !value().fire_key_sequence.is_empty()>
+                                <button class="ghost" on:click=move |_| edit(&|l| l.fire_key_sequence.clear())>"Remove"</button>
+                            </Show>
+                            <KeyButton label="Fire key" value=Signal::derive(move || value().fire_key_sequence)
+                                on_pick=move |v| edit(&|l| l.fire_key_sequence = v.clone())/>
+                        </span>
+                    </div>
+                    <div class="line">
+                        <label class="check"><input type="checkbox" prop:checked=move || value().fire_cadence_ms.is_some()
+                            on:change=move |e| {
+                                let v = event_target_checked(&e).then(|| ui.snapshot.get_untracked().settings.reactive.fire_cadence_ms());
+                                edit(&|l| l.fire_cadence_ms = v)
+                            }/>"Own repeat while held"</label>
+                        <span class="range">
+                            <input type="range" min="0" max="1000" step="20" aria-label="Repeat while held"
+                                disabled=move || value().fire_cadence_ms.is_none()
+                                prop:value=move || value().fire_cadence_ms.unwrap_or(0)
+                                on:input=move |e| if let Ok(v) = event_target_value(&e).parse() { edit(&|l| l.fire_cadence_ms = Some(v)) }/>
+                            <output>{move || match value().fire_cadence_ms {
+                                None => "—".to_string(),
+                                Some(0) => "Press only".to_string(),
+                                Some(ms) => format!("{ms} ms"),
+                            }}</output>
+                        </span>
+                    </div>
                     <Show when=move || ui.snapshot.get().platform.zoom>
                         <div class="line">
                             <label class="check"><input type="checkbox" prop:checked=move || value().zoom_percent.is_some()

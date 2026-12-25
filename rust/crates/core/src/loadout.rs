@@ -18,6 +18,12 @@ pub struct Loadout {
     pub fire_pulse: Option<bool>,
     pub fire_duration_ms: Option<u32>,
     pub fire_amplitude_percent: Option<i32>,
+    /// A key that counts like the left button. Empty means as everywhere.
+    pub fire_key_sequence: String,
+    /// Milliseconds between repeats while firing is held; 0 means on the press only.
+    pub fire_cadence_ms: Option<u32>,
+    pub gap_expansion: Option<bool>,
+    pub opacity_pulse: Option<bool>,
     pub hide_on_ads: Option<bool>,
     pub ads_style_id: String,
     pub color_hex: String,
@@ -64,6 +70,10 @@ impl Loadout {
             fire_pulse: flag("fire_pulse"),
             fire_duration_ms: number("fire_duration_ms", 40, 1000).map(|n| n as u32),
             fire_amplitude_percent: number("fire_amplitude_percent", 0, 100).map(|n| n as i32),
+            fire_key_sequence: text("fire_key_sequence"),
+            fire_cadence_ms: number("fire_cadence_ms", 0, 1000).map(|n| n as u32),
+            gap_expansion: flag("gap_expansion"),
+            opacity_pulse: flag("opacity_pulse"),
             hide_on_ads: flag("hide_on_ads"),
             ads_style_id: text("ads_style_id"),
             color_hex: text("color_hex"),
@@ -205,6 +215,20 @@ mod tests {
         let mut style = Style::default();
         loadout.paint(&mut style);
         assert_eq!(style, Style::default());
+    }
+
+    #[test]
+    fn fire_choices_are_read_and_written() {
+        let mut p = profile();
+        let mut list = p.editable_loadouts("x");
+        assert_eq!((list[0].fire_cadence_ms, list[0].gap_expansion, list[0].opacity_pulse), (Some(90), Some(false), None));
+        list[0].fire_key_sequence = "F".into();
+        list[0].opacity_pulse = Some(true);
+        list[0].fire_cadence_ms = None;
+        p.set_loadouts(&list, "one");
+        let saved = p.loadout().unwrap();
+        assert_eq!((saved.fire_key_sequence.as_str(), saved.opacity_pulse), ("F", Some(true)));
+        assert!(p.loadouts[0].get("fire_cadence_ms").is_none());
     }
 
     #[test]
