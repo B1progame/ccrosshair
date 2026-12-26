@@ -59,7 +59,7 @@
 
 ## Linux and macOS
 
-The [v2.2 release](https://github.com/B1progame/ccrosshair/releases/tag/v2.2.0) includes experimental Linux builds (`.AppImage`, `.deb`, `.flatpak`) and a macOS build (`.dmg`). The Flatpak has not been tested on a real system yet.
+The [v2.3 release](https://github.com/B1progame/ccrosshair/releases/tag/v2.3.0) includes experimental Linux builds (`.AppImage`, `.deb`, `.flatpak`) and a macOS build (`.dmg`). The Flatpak has not been tested on a real system yet.
 
 | | Windows | Linux (X11) | Linux (Wayland, Flatpak) | macOS |
 | --- | --- | --- | --- | --- |
