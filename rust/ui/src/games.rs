@@ -6,6 +6,58 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 
+/// "Borderless fullscreen" for games that only run in a window.
+#[component]
+fn BorderlessPanel() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let state = ui.borderless;
+    view! {
+        <div class="group">
+            <h2>"Borderless fullscreen"</h2>
+            <p>"For a game that only runs in a window. Press the button, switch to the game, and after 5 seconds its frame is removed and it fills the screen. Esc cancels. Nothing is changed inside the game, and you can put it back."</p>
+            <div class="row end">
+                <Show when=move || !state.get().counting fallback=move || view! {
+                    <button class="ghost" on:click=move |_| spawn_local(async { let _ = ipc::call::<()>("borderless_cancel", json!({})).await; })>"Cancel countdown"</button>
+                }>
+                    <button class="primary" on:click=move |_| ui.borderless_command("borderless_start", json!({}))>"Make a window borderless"</button>
+                </Show>
+            </div>
+            <p class="hint" aria-live="polite">{move || state.get().message}</p>
+            {move || {
+                let now = state.get();
+                let remembered = now.remembered.clone();
+                let open: Vec<String> = now.windows.iter().map(|w| w.exe.clone()).collect();
+                let changed = now.windows.into_iter().map(|w| {
+                    let (id, exe) = (w.id, w.exe.clone());
+                    let kept = remembered.contains(&w.exe);
+                    view! {
+                        <div class="line">
+                            <span>{w.title}<small>{format!(" {}", w.exe)}</small></span>
+                            {w.game.then(|| view! {
+                                <span>"Remember for this game"</span>
+                                <Switch label="Remember for this game" checked=Signal::stored(kept)
+                                    on_change=move |on| ui.borderless_command("borderless_remember", json!({ "exe": exe.clone(), "on": on }))/>
+                            })}
+                            <button class="ghost" on:click=move |_| ui.borderless_command("borderless_restore", json!({ "id": id }))>"Restore"</button>
+                        </div>
+                    }
+                }).collect_view();
+                // Remembered games that are not open can still be forgotten.
+                let others = remembered.into_iter().filter(|exe| !open.contains(exe)).map(|exe| {
+                    let name = exe.clone();
+                    view! {
+                        <div class="line">
+                            <span>{format!("{name} is made borderless when it comes to the front")}</span>
+                            <button class="ghost" on:click=move |_| ui.borderless_command("borderless_remember", json!({ "exe": exe.clone(), "on": false }))>"Forget"</button>
+                        </div>
+                    }
+                }).collect_view();
+                (changed, others)
+            }}
+        </div>
+    }
+}
+
 #[component]
 pub fn Games() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -42,6 +94,7 @@ pub fn Games() -> impl IntoView {
 
     view! {
         <section class="page games">
+            <Show when=move || ui.snapshot.get().platform.os == "windows"><BorderlessPanel/></Show>
             <div class="toolbar">
                 <input type="search" placeholder="Find a game" aria-label="Find a game" on:input=move |e| query.set(event_target_value(&e))/>
                 <button class="ghost" disabled=move || scanning.get() on:click=move |_| scan()>

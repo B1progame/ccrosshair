@@ -1,5 +1,5 @@
 use crate::ipc;
-use cc_core::api::{Prefs, Snapshot};
+use cc_core::api::{Borderless, Prefs, Snapshot};
 use cc_core::creator::Drawing;
 use cc_core::Definition;
 use leptos::prelude::*;
@@ -34,6 +34,7 @@ pub struct Ui {
     pub kept_drawing: StoredValue<Option<Drawing>>,
     /// A drawing the creator should put on its board.
     pub open_request: RwSignal<Option<Drawing>>,
+    pub borderless: RwSignal<Borderless>,
 }
 
 impl Ui {
@@ -46,6 +47,7 @@ impl Ui {
             palette: RwSignal::new(false),
             kept_drawing: StoredValue::new(None),
             open_request: RwSignal::new(None),
+            borderless: RwSignal::new(Borderless::default()),
         }
     }
 
@@ -56,6 +58,12 @@ impl Ui {
             }
         });
         ipc::listen("library", move |_| self.load_library());
+        ipc::listen("borderless", move |json| {
+            if let Ok(state) = serde_json::from_str(&json) {
+                self.borderless.set(state);
+            }
+        });
+        self.borderless_command("borderless_state", json!({}));
         self.run("get_snapshot", json!({}));
         self.load_library();
     }
@@ -64,6 +72,15 @@ impl Ui {
         spawn_local(async move {
             match ipc::call("get_library", json!({})).await {
                 Ok(list) => self.library.set(list),
+                Err(e) => self.error(e),
+            }
+        });
+    }
+
+    pub fn borderless_command(self, command: &'static str, args: Value) {
+        spawn_local(async move {
+            match ipc::call::<Borderless>(command, args).await {
+                Ok(state) => self.borderless.set(state),
                 Err(e) => self.error(e),
             }
         });

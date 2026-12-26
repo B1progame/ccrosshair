@@ -102,6 +102,12 @@ pub enum Event {
     ZoomWheel(i8),
     /// Foreground window changed; carries its executable name in lower case.
     Foreground,
+    /// The game in front runs as administrator and this app does not; carries its executable name.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    AdminGame,
+    /// The game in front took exclusive full screen; carries its executable name.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    ExclusiveGame,
     /// The overlay cannot run here; carries the reason.
     #[cfg_attr(windows, allow(dead_code))]
     Unavailable,
@@ -269,12 +275,16 @@ mod backend {
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
     use windows_sys::Win32::UI::Input::*;
+    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WM_REDRAW: u32 = WM_APP + 1;
     const WM_WHEEL: u32 = WM_APP + 2;
     /// Timer of the repeats while firing is held.
     const TIMER_CADENCE: usize = 5;
+    /// Timer that keeps a shown crosshair in front and on the right screen.
+    const TIMER_FRONT: usize = 6;
+    const FRONT_MS: u32 = 250;
 
     /// What the wheel hook needs, so that it never has to wait for anything.
     static WHEEL_TARGET: AtomicIsize = AtomicIsize::new(0);
@@ -310,6 +320,11 @@ mod backend {
         ground: contrast::BrightGround,
         /// Side of the crosshair window last shown.
         size: i32,
+        /// Top left corner of the crosshair window while it is shown.
+        shown_at: Option<(i32, i32)>,
+        /// Windows already checked for administrator rights and for exclusive full screen.
+        checked: HWND,
+        exclusive: HWND,
     }
 
     thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -385,6 +400,9 @@ mod backend {
                     sampling: false,
                     ground: Default::default(),
                     size: 0,
+                    shown_at: None,
+                    checked: null_mut(),
+                    exclusive: null_mut(),
                 })
             });
             overlay.handle.store(hwnd as isize, Ordering::Release);
@@ -517,6 +535,10 @@ mod backend {
             }
             WM_TIMER if wp == TIMER_CADENCE => {
                 repeat_fire();
+                0
+            }
+            WM_TIMER if wp == TIMER_FRONT => {
+                keep_in_front();
                 0
             }
             WM_WHEEL => {
@@ -818,7 +840,41 @@ mod backend {
         });
     }
 
-    /// Centre of the monitor the foreground window is on (else the primary one), plus its offset.
+    /// Whether the window in front is a game by its look, for games without a profile.
+    fn is_game_window(class: &str, exe: &str) -> bool {
+        const PROGRAMS: [&str; 3] = ["javaw.exe", "java.exe", "minecraft.windows.exe"];
+        const CLASSES: [&str; 5] = ["GLFW30", "LWJGL", "UnityWndClass", "UnrealWindow", "Valve001"];
+        // Steam's own windows use the SDL class too.
+        PROGRAMS.contains(&exe) || CLASSES.contains(&class) || (class == "SDL_app" && !exe.starts_with("steam"))
+    }
+
+    /// Where a game draws its middle: the centre of its window without title bar and borders. In a
+    /// window or maximized above the taskbar that is not the centre of the screen.
+    unsafe fn game_center(hwnd: HWND, profile: bool) -> Option<POINT> {
+        thread_local!(static SEEN: std::cell::Cell<(isize, bool)> = const { std::cell::Cell::new((0, false)) });
+        if hwnd.is_null() || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return None;
+        }
+        let (mut seen, mut game) = SEEN.get();
+        if seen != hwnd as isize {
+            let mut class = [0u16; 32];
+            let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+            seen = hwnd as isize;
+            game = is_game_window(&String::from_utf16_lossy(&class[..len]), &process_name(hwnd));
+            SEEN.set((seen, game));
+        }
+        let mut area: RECT = zeroed();
+        let mut origin = POINT { x: 0, y: 0 };
+        if !(game || profile) || GetClientRect(hwnd, &mut area) == 0 || ClientToScreen(hwnd, &mut origin) == 0 {
+            return None;
+        }
+        // Smaller than this is a dialog or a launcher's popup, not the game.
+        (area.right >= 320 && area.bottom >= 200)
+            .then(|| POINT { x: origin.x + area.right / 2, y: origin.y + area.bottom / 2 })
+    }
+
+    /// Centre of the game in front, else of the monitor the foreground window is on (else the
+    /// primary one), plus that screen's offset.
     unsafe fn target_center(scene: &Scene) -> POINT {
         let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
         let mut info: MONITORINFO = zeroed();
@@ -830,7 +886,9 @@ mod backend {
             .flatten()
             .and_then(|i| scene.monitor_offsets.get(&format!("screen:{i}")));
         let (x, y) = own.copied().unwrap_or(scene.offset);
-        POINT { x: (r.left + r.right) / 2 + x, y: (r.top + r.bottom) / 2 + y }
+        let middle = game_center(GetForegroundWindow(), scene.game_in_front)
+            .unwrap_or(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 });
+        POINT { x: middle.x + x, y: middle.y + y }
     }
 
     fn redraw() {
@@ -884,14 +942,94 @@ mod backend {
                 match frame(&scene, state.aiming, state.pulsing, ms, state.ground.on) {
                     Some((size, pixels)) => {
                         state.size = size as i32;
-                        present(state.hwnd, size as i32, &pixels, &scene);
+                        if state.shown_at.is_none() {
+                            SetTimer(state.hwnd, TIMER_FRONT, FRONT_MS, None);
+                        }
+                        state.shown_at = Some(present(state.hwnd, size as i32, &pixels, &scene));
                     }
                     None => {
                         ShowWindow(state.hwnd, SW_HIDE);
+                        KillTimer(state.hwnd, TIMER_FRONT);
+                        state.shown_at = None;
                     }
                 }
             }
         });
+    }
+
+    /// A game that turns full screen, makes itself topmost or moves to another screen does not
+    /// change the window in front, so nothing else reports it.
+    unsafe fn keep_in_front() {
+        report_front();
+        let Some((hwnd, moved)) = STATE.with(|s| {
+            let s = s.borrow();
+            let state = s.as_ref()?;
+            let (x, y) = state.shown_at?;
+            let center = target_center(&state.overlay.scene.lock().unwrap());
+            Some((state.hwnd, (center.x - state.size / 2, center.y - state.size / 2) != (x, y)))
+        }) else {
+            return;
+        };
+        if moved {
+            redraw();
+        } else if covered(hwnd) {
+            raise(hwnd);
+        }
+    }
+
+    /// Tells the app once about a game that needs the user to change something.
+    unsafe fn report_front() {
+        let front = GetForegroundWindow();
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            let Some(state) = s.as_mut() else { return };
+            if !state.overlay.scene.lock().unwrap().game_in_front && !fills_screen(front) {
+                return;
+            }
+            if state.checked != front {
+                state.checked = front;
+                let mut pid = 0;
+                GetWindowThreadProcessId(front, &mut pid);
+                if crate::platform::runs_above_us(pid) {
+                    (state.handler)(Event::AdminGame, &process_name(front));
+                }
+            }
+            let mut use_state = 0;
+            if state.exclusive != front
+                && SHQueryUserNotificationState(&mut use_state) == 0
+                && use_state == QUNS_RUNNING_D3D_FULL_SCREEN
+            {
+                state.exclusive = front;
+                (state.handler)(Event::ExclusiveGame, &process_name(front));
+            }
+        });
+    }
+
+    /// Whether the window in front, or one filling its screen, lies over the crosshair.
+    unsafe fn covered(hwnd: HWND) -> bool {
+        let mut own: RECT = zeroed();
+        GetWindowRect(hwnd, &mut own);
+        let front = GetForegroundWindow();
+        let mut above = GetWindow(hwnd, GW_HWNDPREV);
+        while !above.is_null() {
+            let mut rect: RECT = zeroed();
+            let mut common: RECT = zeroed();
+            if IsWindowVisible(above) != 0
+                && GetWindowRect(above, &mut rect) != 0
+                && IntersectRect(&mut common, &own, &rect) != 0
+                // Other click-through overlays may stay above; raising over them would never end.
+                && (above == front
+                    || (GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT == 0 && fills_screen(above)))
+            {
+                return true;
+            }
+            above = GetWindow(above, GW_HWNDPREV);
+        }
+        false
+    }
+
+    unsafe fn raise(hwnd: HWND) {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     /// How light the screen is right around a crosshair window of this size. It looks only
@@ -941,7 +1079,10 @@ mod backend {
         light
     }
 
-    unsafe fn present(hwnd: HWND, size: i32, pixels: &[u8], scene: &Scene) {
+    /// Shows the pixels and returns the top left corner used.
+    unsafe fn present(hwnd: HWND, size: i32, pixels: &[u8], scene: &Scene) -> (i32, i32) {
+        let center = target_center(scene);
+        let position = POINT { x: center.x - size / 2, y: center.y - size / 2 };
         let screen = GetDC(null_mut());
         let memory = CreateCompatibleDC(screen);
         let mut bmi: BITMAPINFO = zeroed();
@@ -955,8 +1096,6 @@ mod backend {
         if !bitmap.is_null() {
             std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
             let old = SelectObject(memory, bitmap);
-            let center = target_center(scene);
-            let position = POINT { x: center.x - size / 2, y: center.y - size / 2 };
             let extent = SIZE { cx: size, cy: size };
             let source = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {
@@ -966,13 +1105,14 @@ mod backend {
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             UpdateLayeredWindow(hwnd, screen, &position, &extent, memory, &source, 0, &blend, ULW_ALPHA);
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            raise(hwnd);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SelectObject(memory, old);
             DeleteObject(bitmap);
         }
         DeleteDC(memory);
         ReleaseDC(null_mut(), screen);
+        (position.x, position.y)
     }
 }
 

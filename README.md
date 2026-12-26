@@ -16,7 +16,7 @@
   <a href="rust/README.md">Build it yourself</a>
 </p>
 
-> **Version 2** is a full rewrite in Rust. [Download 2.2](https://github.com/B1progame/ccrosshair/releases/latest).
+> **Version 2** is a full rewrite in Rust. [Download 2.3](https://github.com/B1progame/ccrosshair/releases/latest).
 
 <p align="center">
   <a href="docs/media/promo.mp4"><img src="docs/media/promo.webp" alt="Promo: Crosshair Overlay 2 (click for the video with sound)" width="100%"></a>
@@ -68,6 +68,12 @@ The [v2.2 release](https://github.com/B1progame/ccrosshair/releases/tag/v2.2.0) 
 | Zoom and in-app update | yes | no | no | no |
 
 The Flatpak also has no start at login, game scan or per-game switching.
+
+## New in 2.3
+
+- The crosshair stays on top of fullscreen games and sits in the middle of the game window
+- Borderless fullscreen for games that only run in a window, with a countdown and restore
+- A clear question when a game runs as administrator, and a hint for exclusive fullscreen
 
 ## New in 2.2
 

@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod borderless;
 mod games;
 mod overlay;
 mod platform;
 
-use cc_core::api::{BackupPreview, DisplayProbe, Platform, Prefs, Profile, Screen, Snapshot, UpdateInfo, ZoomStatus};
+use cc_core::api::{BackupPreview, Borderless, DisplayProbe, Platform, Prefs, Profile, Screen, Snapshot, UpdateInfo, ZoomStatus};
 use cc_core::creator::Drawing;
 use cc_core::loadout::{Aim, Loadout};
 use cc_core::organize;
@@ -28,6 +30,12 @@ struct Model {
     /// Magnification set with the zoom keys for one game loadout, not stored: (game, loadout, percent).
     zoom_override: Option<(String, String, u32)>,
     platform: Platform,
+    admin_game: String,
+    exclusive_game: String,
+    /// What was already said about a game since the app started.
+    told: std::collections::BTreeSet<String>,
+    /// Outcome of the last "Borderless fullscreen".
+    borderless_message: String,
 }
 
 struct App {
@@ -57,6 +65,15 @@ impl Model {
 
     fn active_profile(&self) -> Option<Profile> {
         self.profiles().into_iter().find(|p| p.enabled && p.matches(&self.foreground))
+    }
+
+    /// Programs to make borderless whenever their game comes to the front.
+    fn borderless_games(&self) -> Vec<String> {
+        self.settings
+            .other
+            .get("borderless_games")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
     }
 
     fn definition(&self, id: &str) -> Option<&Definition> {
@@ -219,6 +236,8 @@ impl Model {
                 })
                 .unwrap_or_default(),
             warnings: self.warnings.clone(),
+            admin_game: self.admin_game.clone(),
+            exclusive_game: self.exclusive_game.clone(),
             platform: self.platform.clone(),
         }
     }
@@ -348,9 +367,14 @@ fn on_overlay_event(handle: &AppHandle, event: Event, exe: &str) {
         if rezoom {
             apply_zoom(handle);
         }
+        remembered_borderless(handle, exe);
         if let Some(snapshot) = snapshot {
             let _ = handle.emit("state", &snapshot);
         }
+        return;
+    }
+    if matches!(event, Event::AdminGame | Event::ExclusiveGame) {
+        game_notice(handle, event, exe);
         return;
     }
     let _ = commit(handle, |m| match event {
@@ -372,8 +396,171 @@ fn on_overlay_event(handle: &AppHandle, event: Event, exe: &str) {
         Event::NextFavorite => cycle(m, 1, true),
         Event::ZoomStep(direction) => m.set_zoom_percent(Settings::stepped_zoom(m.zoom_percent(), direction)),
         Event::ZoomWheel(direction) => m.set_zoom_percent(Settings::wheel_zoom(m.zoom_percent(), direction)),
-        Event::Foreground | Event::ZoomOn | Event::ZoomOff => {}
+        Event::Foreground | Event::ZoomOn | Event::ZoomOff | Event::AdminGame | Event::ExclusiveGame => {}
     });
+}
+
+/// Keeps a note about the game in front for the window, once per game. Nothing is saved.
+fn game_notice(handle: &AppHandle, event: Event, exe: &str) {
+    let snapshot = {
+        let app = handle.state::<App>();
+        let mut model = lock(&app);
+        let admin = event == Event::AdminGame;
+        let declined = admin && model.settings.other.get("ask_admin").and_then(|v| v.as_bool()) == Some(false);
+        if declined || !model.told.insert(format!("{admin} {exe}")) {
+            return;
+        }
+        if admin {
+            model.admin_game = exe.to_string();
+        } else {
+            model.exclusive_game = exe.to_string();
+        }
+        model.snapshot()
+    };
+    let _ = handle.emit("state", &snapshot);
+    if event == Event::AdminGame {
+        ask_quietly(handle);
+    }
+}
+
+/// Puts the window on the taskbar and lets it flash, without taking focus from the game.
+fn ask_quietly(handle: &AppHandle) {
+    let window = handle.get_webview_window("main").or_else(|| window_builder(handle).visible(false).focused(false).build().ok());
+    let Some(window) = window else { return };
+    #[cfg(windows)]
+    if !window.is_visible().unwrap_or(false) {
+        if let Ok(hwnd) = window.hwnd() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWMINNOACTIVE};
+            unsafe { ShowWindow(hwnd.0 as _, SW_SHOWMINNOACTIVE) };
+        }
+    }
+    let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+}
+
+/// Closes the note about a game; `never` stops the administrator question for good.
+#[tauri::command]
+fn close_notice(handle: AppHandle, never: bool) -> Result<Snapshot, String> {
+    commit(&handle, |m| {
+        m.admin_game.clear();
+        m.exclusive_game.clear();
+        if never {
+            m.settings.other.insert("ask_admin".into(), false.into());
+        }
+    })
+}
+
+/// Only ever called from the user's click; Windows then asks for consent itself.
+#[tauri::command]
+fn restart_as_admin(handle: AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        platform::restart_as_admin()?;
+        handle.exit(0);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = handle;
+        Err("This is only needed on Windows.".into())
+    }
+}
+
+/// A game the user asked to keep borderless gets it again when it comes to the front.
+fn remembered_borderless(handle: &AppHandle, exe: &str) {
+    #[cfg(windows)]
+    {
+        let wanted = {
+            let app = handle.state::<App>();
+            let model = lock(&app);
+            model.active_profile().is_some() && model.borderless_games().iter().any(|name| name == exe)
+        };
+        if wanted && borderless::apply_front(Some(exe)).is_ok() {
+            emit_borderless(handle);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (handle, exe);
+}
+
+fn borderless_now(handle: &AppHandle) -> Borderless {
+    let app = handle.state::<App>();
+    let model = lock(&app);
+    #[allow(unused_mut)]
+    let mut state = Borderless {
+        message: model.borderless_message.clone(),
+        remembered: model.borderless_games(),
+        ..Borderless::default()
+    };
+    #[cfg(windows)]
+    {
+        let profiles = model.profiles();
+        state.counting = borderless::counting();
+        state.windows = borderless::changed()
+            .into_iter()
+            .map(|w| cc_core::api::BorderlessWindow {
+                id: w.id as i64,
+                game: profiles.iter().any(|p| p.enabled && p.matches(&w.exe)),
+                title: w.title,
+                exe: w.exe,
+            })
+            .collect();
+    }
+    state
+}
+
+fn emit_borderless(handle: &AppHandle) {
+    let _ = handle.emit("borderless", &borderless_now(handle));
+}
+
+#[tauri::command]
+fn borderless_state(handle: AppHandle) -> Borderless {
+    borderless_now(&handle)
+}
+
+/// Starts the countdown; the window in front when it ends is changed.
+#[tauri::command]
+fn borderless_start(handle: AppHandle) -> Borderless {
+    lock(&handle.state::<App>()).borderless_message.clear();
+    #[cfg(windows)]
+    {
+        let done = handle.clone();
+        borderless::countdown(move |message| {
+            lock(&done.state::<App>()).borderless_message = message;
+            emit_borderless(&done);
+        });
+        // The countdown thread needs a moment to open its window.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    borderless_now(&handle)
+}
+
+#[tauri::command]
+fn borderless_cancel() {
+    #[cfg(windows)]
+    borderless::cancel();
+}
+
+#[tauri::command]
+fn borderless_restore(handle: AppHandle, id: i64) -> Result<Borderless, String> {
+    #[cfg(windows)]
+    borderless::restore(id as isize)?;
+    #[cfg(not(windows))]
+    let _ = id;
+    lock(&handle.state::<App>()).borderless_message.clear();
+    Ok(borderless_now(&handle))
+}
+
+#[tauri::command]
+fn borderless_remember(handle: AppHandle, exe: String, on: bool) -> Result<Borderless, String> {
+    commit(&handle, |m| {
+        let mut all = m.borderless_games();
+        all.retain(|name| *name != exe);
+        if on {
+            all.push(exe.clone());
+        }
+        m.settings.other.insert("borderless_games".into(), all.into());
+    })?;
+    Ok(borderless_now(&handle))
 }
 
 #[tauri::command]
@@ -953,17 +1140,22 @@ fn show_window(handle: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    let _ = WebviewWindowBuilder::new(handle, "main", WebviewUrl::default())
+    let _ = window_builder(handle).build();
+}
+
+fn window_builder(handle: &AppHandle) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+    WebviewWindowBuilder::new(handle, "main", WebviewUrl::default())
         .title("ccrosshair")
         .inner_size(1180.0, 780.0)
         .min_inner_size(900.0, 600.0)
         .background_color(tauri::window::Color(12, 15, 14, 255))
-        .build();
 }
 
 fn main() {
     let data_dir = std::env::var_os("CROSSHAIR_DATA_DIR").map(PathBuf::from).unwrap_or_else(storage::app_dir);
     let start_hidden = std::env::args().any(|a| a == "--tray-start");
+
+    platform::wait_for_previous();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|handle, _, _| show_window(handle)))
@@ -972,7 +1164,8 @@ fn main() {
             get_snapshot, get_library, set_overlay, select_style, toggle_favorite, set_prefs,
             reset_settings, preview_backup, restore_backup, get_screens, set_monitor_offset, create_collection, rename_collection, delete_collection, collection_members, set_tags, save_variant, load_drawing, save_drawing, delete_style, restore_style, import_files, export_styles,
             scan_games, set_game, set_loadouts, add_game, open_library_folder, check_update, install_update, set_zoom, zoom_status,
-            probe_displays, diagnostics_report, save_report, open_guide,
+            probe_displays, diagnostics_report, save_report, open_guide, close_notice, restart_as_admin,
+            borderless_state, borderless_start, borderless_cancel, borderless_restore, borderless_remember,
         ])
         .setup(move |app| {
             // A menu bar app: no Dock icon, and the crosshair may float over full screen apps.
@@ -989,6 +1182,10 @@ fn main() {
                 zooming: false,
                 zoom_override: None,
                 platform: platform::detect(),
+                admin_game: String::new(),
+                exclusive_game: String::new(),
+                told: Default::default(),
+                borderless_message: String::new(),
             };
             model.reload();
             model.warnings.extend(warning);
@@ -1016,6 +1213,11 @@ fn main() {
             let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Toggle crosshair", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            #[cfg(windows)]
+            let restore = MenuItem::with_id(app, "restore", "Restore borderless windows", true, None::<&str>)?;
+            #[cfg(windows)]
+            let menu = Menu::with_items(app, &[&open, &toggle, &restore, &quit])?;
+            #[cfg(not(windows))]
             let menu = Menu::with_items(app, &[&open, &toggle, &quit])?;
             let mut tray = TrayIconBuilder::new()
                 .tooltip("ccrosshair")
@@ -1025,6 +1227,11 @@ fn main() {
                     "open" => show_window(handle),
                     "toggle" => on_overlay_event(handle, Event::ToggleOverlay, ""),
                     "quit" => handle.exit(0),
+                    #[cfg(windows)]
+                    "restore" => {
+                        borderless::restore_all();
+                        emit_borderless(handle);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -1054,6 +1261,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to start Crosshair Overlay")
         .run(|_handle, event| {
+            // Games keep nothing of ours after the app is gone.
+            #[cfg(windows)]
+            if let tauri::RunEvent::Exit = event {
+                borderless::restore_all();
+            }
             // Opening the app again from Finder asks the running copy for its window.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {

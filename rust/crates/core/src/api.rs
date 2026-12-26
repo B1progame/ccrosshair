@@ -11,9 +11,39 @@ pub struct Snapshot {
     pub active_style_id: String,
     pub active_game: String,
     pub warnings: Vec<String>,
+    /// A game that runs as administrator while the app does not; asks whether to restart.
+    #[serde(default)]
+    pub admin_game: String,
+    /// A game that took exclusive full screen; shows the Borderless hint.
+    #[serde(default)]
+    pub exclusive_game: String,
     /// What this computer can do; the window hides the rest.
     #[serde(default)]
     pub platform: Platform,
+}
+
+/// State of "Borderless fullscreen".
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Borderless {
+    /// The countdown is running.
+    pub counting: bool,
+    /// Outcome of the last try.
+    pub message: String,
+    /// Windows that can be put back.
+    pub windows: Vec<BorderlessWindow>,
+    /// Programs that are made borderless whenever they come to the front.
+    pub remembered: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BorderlessWindow {
+    pub id: i64,
+    pub title: String,
+    pub exe: String,
+    /// It has a game profile, so it can be remembered.
+    pub game: bool,
 }
 
 /// Feature support of the running system. The default is a system that can do everything (Windows).

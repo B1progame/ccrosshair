@@ -57,6 +57,87 @@ pub fn detect() -> Platform {
     }
 }
 
+/// Whether a process runs as administrator. `None` when Windows will not say.
+#[cfg(windows)]
+fn elevated(process: windows_sys::Win32::Foundation::HANDLE) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
+    use windows_sys::Win32::Security::*;
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            // The token of an elevated process is closed to a normal one.
+            return (GetLastError() == ERROR_ACCESS_DENIED).then_some(true);
+        }
+        let mut info = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut length = 0;
+        let size = size_of::<TOKEN_ELEVATION>() as u32;
+        let ok = GetTokenInformation(token, TokenElevation, (&mut info as *mut TOKEN_ELEVATION).cast(), size, &mut length);
+        CloseHandle(token);
+        (ok != 0).then_some(info.TokenIsElevated != 0)
+    }
+}
+
+/// Whether this process has administrator rights and this app has not. Windows then keeps the
+/// other one's mouse and keyboard input from us.
+#[cfg(windows)]
+pub fn runs_above_us(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::*;
+    unsafe {
+        if elevated(GetCurrentProcess()) != Some(false) {
+            return false;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let answer = elevated(process) == Some(true);
+        CloseHandle(process);
+        answer
+    }
+}
+
+/// Starts a second copy with administrator rights; Windows asks the user first. The new copy waits
+/// for this one to close.
+#[cfg(windows)]
+pub fn restart_as_admin() -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (verb, file) = (wide("runas".as_ref()), wide(exe.as_os_str()));
+    let arguments = wide(format!("--after {}", std::process::id()).as_ref());
+    // 1 is SW_SHOWNORMAL. Anything up to 32 is a failure, also a "No" to the question.
+    let started = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), arguments.as_ptr(), std::ptr::null(), 1)
+    };
+    if started as usize > 32 {
+        Ok(())
+    } else {
+        Err("Windows did not start the app as administrator.".into())
+    }
+}
+
+/// Waits until the copy that started this one is gone, so it is not taken for a second start.
+pub fn wait_for_previous() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::*;
+        let mut args = std::env::args().skip_while(|a| a != "--after").skip(1);
+        let Some(pid) = args.next().and_then(|a| a.parse().ok()) else { return };
+        unsafe {
+            // 0x00100000 is SYNCHRONIZE, the right to wait for it.
+            let process = OpenProcess(0x0010_0000, 0, pid);
+            if !process.is_null() {
+                WaitForSingleObject(process, 10_000);
+                CloseHandle(process);
+            }
+        }
+    }
+}
+
 /// Every monitor as (handle, area, main), the main one first: the order 1.x numbers them in.
 #[cfg(windows)]
 pub fn monitors() -> Vec<(isize, windows_sys::Win32::Foundation::RECT, bool)> {

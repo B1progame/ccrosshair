@@ -127,6 +127,12 @@ pub fn Compat() -> impl IntoView {
             </div>
 
             <div class="group">
+                <h2>"Full screen games"</h2>
+                <p>"Borderless or Windowed Fullscreen works best. A game in exclusive full screen can cover the crosshair and the zoom, and no app can prevent that without changing the game. If that happens, pick Borderless in the game's video settings, and leave Windows' fullscreen optimizations switched on for it."</p>
+                <p>"Minecraft Java 26.3 and newer: switch Exclusive Fullscreen off in its video settings. A game that only runs in a window can be made borderless on the Games page. Running this app as administrator only matters when the game itself runs as administrator."</p>
+            </div>
+
+            <div class="group">
                 <h2>"The game's own crosshair"</h2>
                 <p>"This app never changes a game, reads its memory or gets around anti-cheat. Turn a built-in crosshair off in the game itself, where the game allows it."</p>
                 <div class="line guide">

@@ -68,6 +68,7 @@ fn App() -> impl IntoView {
             </main>
         </div>
         <Show when=move || ui.palette.get()><Palette/></Show>
+        <GameNotice/>
         <ToastView/>
     }
 }
@@ -199,6 +200,56 @@ fn Palette() -> impl IntoView {
                 <Show when=move || hits.get().is_empty()><p class="empty">"No crosshair has that name."</p></Show>
             </div>
         </div>
+    }
+}
+
+/// The question or hint about a game the app cannot handle on its own.
+#[component]
+fn GameNotice() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let close = move |never: bool| ui.run("close_notice", serde_json::json!({ "never": never }));
+    let restart = move |_| {
+        leptos::task::spawn_local(async move {
+            // On success the app closes before an answer arrives.
+            if let Err(e) = ipc::call::<()>("restart_as_admin", serde_json::json!({})).await {
+                ui.error(e);
+            }
+        });
+    };
+    view! {
+        {move || {
+            let s = ui.snapshot.get();
+            if !s.admin_game.is_empty() {
+                Some(view! {
+                    <div class="scrim">
+                        <div class="dialog license" role="dialog" aria-label="Restart as administrator">
+                            <h2>"Restart as administrator?"</h2>
+                            <p>{format!("{} runs as administrator and ccrosshair does not, so Windows hides its mouse and keyboard from this app. Aiming, fire effects and the zoom keys and wheel do not work there.", s.admin_game)}</p>
+                            <p>"Restarting as administrator fixes that. Windows asks you to confirm, and it lasts until you quit the app. It does not help with exclusive full screen."</p>
+                            <div class="row end">
+                                <button class="ghost" on:click=move |_| close(true)>"Do not ask again"</button>
+                                <button class="ghost" on:click=move |_| close(false)>"Not now"</button>
+                                <button class="primary" on:click=restart>"Restart as administrator"</button>
+                            </div>
+                        </div>
+                    </div>
+                }.into_any())
+            } else if !s.exclusive_game.is_empty() {
+                Some(view! {
+                    <div class="scrim">
+                        <div class="dialog license" role="dialog" aria-label="Exclusive full screen">
+                            <h2>"Use Borderless"</h2>
+                            <p>{format!("{} used exclusive full screen. If the crosshair or the zoom was missing there, choose Borderless or Windowed Fullscreen in the game's video settings.", s.exclusive_game)}</p>
+                            <div class="row end">
+                                <button class="primary" on:click=move |_| close(false)>"OK"</button>
+                            </div>
+                        </div>
+                    </div>
+                }.into_any())
+            } else {
+                None
+            }
+        }}
     }
 }
 

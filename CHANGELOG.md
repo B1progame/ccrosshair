@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.3.0 - 2026-12-26
+
+- Fixed the crosshair disappearing behind a full screen game that puts itself on top after it opens (Windows).
+- Fixed the crosshair sitting beside the game's own crosshair when a game runs in a window or maximized: it now follows the middle of the game's picture (Windows). Your offsets still apply on top.
+- Fixed the crosshair staying on the wrong screen when a game moves without losing focus (Windows).
+- When a game runs as administrator, the app says so and offers to restart as administrator (only on your click).
+- New on the Games page: "Borderless fullscreen" for games that only run in a window. A 5 second countdown gives you time to switch to the game, it can be put back, and it can be remembered for a game (Windows).
+- A game in exclusive full screen now gets a hint to use Borderless, also explained on the compatibility page.
+
+### Known limits
+- A game in true exclusive full screen may still cover the crosshair and the zoom. Use Borderless or Windowed Fullscreen there.
+
 ## 2.2.0 - 2026-12-25
 
 - Zoom: a live preview that keeps the window on screen, a choice of the screen it appears on, and mouse-wheel zoom in games with a profile (optionally kept from the game).
